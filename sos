@@ -1,0 +1,244 @@
+#!/bin/bash
+# Sublingual OS Installer: the program.
+#
+# install.sh (the one-liner's target) fetches this at a release tag into
+# ~/decks/.sos/sos/ and runs `sos install`. Read it before you run it.
+#
+# One list of named stages in four parts (base, adapter, app, deck), the deck
+# last. Each stage runs in its own subshell: nothing it sets leaks into the
+# next, and a failure stays inside it. Every stage checks first and skips what's
+# done, so running the installer again is always safe: a rerun is the repair.
+#
+#   sos install                 install (the default)
+#   sos install --dry-run       see what it would do; changes nothing
+#   sos install --stage NAME    run one stage alone (for testing)
+#   sos install --verbose       show the log on screen as well
+#   sos install --no-color      plain text
+#
+# Bash 3.2 (the bash every Mac has): no bash 4 features. shellcheck clean.
+
+set -u
+set -o pipefail
+
+SOS_VERSION="0.1.0-dev"
+SOS_HOME="${SOS_HOME:-$HOME/decks/.sos}"   # tests point this at a throwaway folder
+SOS_LOG="$SOS_HOME/install.log"
+SOS_TMP="${TMPDIR:-/tmp}"; SOS_TMP="${SOS_TMP%/}"   # the Mac's own temporary folder
+SOS_STUB_DELAY="${SOS_STUB_DELAY:-0.3}"    # placeholders take a moment, so Ctrl-C can be tested
+SOS_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+SOS_COPY="$SOS_DIR/copy.txt"                # every word the installer shows
+SOS_BRAND=""                               # scratch file: brand lines used so far
+SOS_SCREEN=""                              # scratch file: Part 1's lines, for the fade
+SOS_STARTED=0                              # when this run began (seconds)
+
+DRY_RUN=0
+ONLY_STAGE=""
+VERBOSE=0
+NO_COLOR_FLAG=0
+CURRENT_STAGE=""
+STAGE_RESULT=""
+
+# shellcheck source=lib/screen
+. "$SOS_DIR/lib/screen"
+screen_init
+
+# ── The stages, in order ────────────────────────────────────────────────────
+
+STAGE_NAMES="preflight plan homebrew tools folders adapter app key skills decks check"
+
+# shellcheck disable=SC2086  # splitting the list into words is the point
+stage_count() { set -- $STAGE_NAMES; echo $#; }
+
+part_of() {
+    case "$1" in
+        preflight|plan|homebrew|tools|folders) echo "base" ;;
+        adapter) echo "adapter" ;;
+        app)     echo "app" ;;
+        *)       echo "deck" ;;
+    esac
+}
+
+# ── The log: everything technical goes here, never to the screen ───────────
+
+log() {
+    printf '%s  %s\n' "$(date '+%H:%M:%S')" "$*" >> "$SOS_LOG"
+    [ "$VERBOSE" = 1 ] && printf '  · %s\n' "$*"
+    return 0
+}
+
+log_header() {
+    local macos
+    macos="$(sw_vers -productVersion 2>/dev/null || echo unknown)"
+    {
+        printf '\n=== Sublingual OS Installer %s · %s · %s · macOS %s\n' \
+            "$SOS_VERSION" "$1" "$(date '+%Y-%m-%d %H:%M:%S')" "$macos"
+        [ "$DRY_RUN" = 1 ] && printf '=== dry run: nothing is changed\n'
+    } >> "$SOS_LOG"
+}
+
+# ── Helpers every stage uses ────────────────────────────────────────────────
+
+# run COMMAND...: the command's output goes to the log; returns its status.
+# In a dry run, logs what it would run and runs nothing.
+run() {
+    log "run: $*"
+    if [ "$DRY_RUN" = 1 ]; then log "  (dry run: not run)"; return 0; fi
+    "$@" >> "$SOS_LOG" 2>&1 </dev/null
+}
+
+# abort CLASS CAUSE [FIX]: stop this stage with a plain cause and its fix.
+# CLASS is one word (network, space, permission, …) for the log and the record.
+abort() {
+    log "stopped [$1]: $2"
+    printf '%s\t%s\t%s\n' "$1" "$2" "${3:-}" > "$STAGE_RESULT"
+    exit 1
+}
+
+# ── The stages (placeholders: each fills in during Phases 3 to 6) ───────────
+
+# placeholder NAME NOTE: the stage's moving line and its done line; the note
+# (what the real stage will do) goes to the log.
+placeholder() {
+    log "placeholder: $2"
+    work "$(copy "stage.$1.verb")" "$(copy "stage.$1.detail")" sleep "$SOS_STUB_DELAY" || return 1
+    ok "$(copy "stage.$1.done")"
+}
+
+stage_preflight() { placeholder preflight "check this Mac: macOS 14 or later, chip, admin, space, not company-managed"; }
+stage_plan()      { placeholder plan "show the plan: two parts, three questions, one Return"; }
+stage_homebrew()  { placeholder homebrew "install Homebrew (the Mac password, once)"; }
+stage_tools()     { placeholder tools "install the Brewfile's tools, Claude Code, markitdown, the speech model"; }
+stage_folders()   { placeholder folders "create ~/decks and ~/decks/.sos"; }
+stage_adapter()   { placeholder adapter "ask the phone question; set the one Mac-level key if yes"; }
+stage_app()       { placeholder app "install the Claude desktop app if missing"; }
+stage_key()       { placeholder key "ask for the Sublingual key; store it in the keychain; check it"; }
+stage_skills()    { placeholder skills "clone sublingual/skills at its latest release tag"; }
+stage_decks()     { arrive "test-deck" 2; placeholder decks "clone each deck; .gitignore; author; prepare; the install commit"; }
+stage_check()     { placeholder check "check everything; write the record; the payoff and the handoff"; }
+
+# ── Running the stages ──────────────────────────────────────────────────────
+
+# run_stage N NAME: the stage in its own subshell. Returns its status.
+run_stage() {
+    local n="$1" name="$2" total status
+    total="$(stage_count)"
+    CURRENT_STAGE="$name"
+    STAGE_RESULT="$(mktemp "$SOS_TMP/sos-stage.XXXXXX")"
+    log "--- [$n/$total] $name ($(part_of "$name"))"
+    # The three indicators take turns, stage by stage.
+    case $(( (n - 1) % 3 )) in 0) WORK_KIND="braille" ;; 1) WORK_KIND="ring" ;; *) WORK_KIND="dot" ;; esac
+    step "$n" "$total" "$(copy "stage.$name.title")"
+    ( "stage_$name" )
+    status=$?
+    if [ "$status" -eq 0 ]; then
+        log "ok: $name"
+    else
+        local class="unknown" cause fix=""
+        cause="$(copy stop.unknown)"
+        if [ -s "$STAGE_RESULT" ]; then
+            IFS="$(printf '\t')" read -r class cause fix < "$STAGE_RESULT"
+        fi
+        log "failed: $name [$class] $cause"
+        stop "$cause" "$fix"
+    fi
+    rm -f "$STAGE_RESULT"; STAGE_RESULT=""
+    CURRENT_STAGE=""
+    return "$status"
+}
+
+run_all() {
+    local n=0 name
+    for name in $STAGE_NAMES; do
+        n=$((n + 1))
+        if [ -n "$ONLY_STAGE" ] && [ "$name" != "$ONLY_STAGE" ]; then continue; fi
+        if [ -z "$ONLY_STAGE" ]; then
+            if [ "$name" = preflight ]; then splash_hello; part "$(copy part.1)"; fi
+            if [ "$name" = key ]; then threshold; SOS_SCREEN=""; part "$(copy part.2)"; fi
+        fi
+        run_stage "$n" "$name" || return 1
+        if [ "$name" = check ] && [ -z "$ONLY_STAGE" ]; then
+            splash_close "$(( SECONDS - SOS_STARTED ))" "test-deck"   # the real deck from 6.3
+        fi
+        if [ "$DRY_RUN" = 1 ] && [ "$name" = "plan" ] && [ -z "$ONLY_STAGE" ]; then
+            log "dry run: stopping after the plan"
+            printf '\n  %s\n' "$(copy dry_run.done "$SOS_LOG")"
+            return 0
+        fi
+    done
+    return 0
+}
+
+# ── Stopping cleanly ────────────────────────────────────────────────────────
+
+on_interrupt() {
+    trap - INT TERM
+    log "stopped by Ctrl-C${CURRENT_STAGE:+ during $CURRENT_STAGE}"
+    cursor_show
+    printf '\n\n  %s %s\n  %s\n' "$(copy stop.interrupted)" "$(copy stop.rerun)" "$(copy stop.log "$SOS_LOG")"
+    exit 130
+}
+
+on_exit() {
+    # Release what a stage may hold (from Phase 3: sudo -k, the keep-alive).
+    [ -n "$STAGE_RESULT" ] && rm -f "$STAGE_RESULT"
+    [ -n "$SOS_BRAND" ] && rm -f "$SOS_BRAND"
+    [ -n "${SOS_SCREEN:-}" ] && rm -f "$SOS_SCREEN"
+    return 0
+}
+
+# ── Flags and the main call ─────────────────────────────────────────────────
+
+usage() { sed -n '2,17p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; }
+
+is_stage() {
+    local s
+    for s in $STAGE_NAMES; do [ "$s" = "$1" ] && return 0; done
+    return 1
+}
+
+main() {
+    local cmd="install"
+    case "${1:-}" in
+        install) shift ;;
+        repair|update|doctor|uninstall)
+            printf '%s\n' "$(copy option.not_yet "$1")"; return 2 ;;
+        -h|--help|help) usage; return 0 ;;
+        --version|version) printf '%s\n' "$(copy version "$SOS_VERSION")"; return 0 ;;
+    esac
+    while [ $# -gt 0 ]; do
+        case "$1" in
+            --dry-run)  DRY_RUN=1 ;;
+            --verbose)  VERBOSE=1 ;;
+            --no-color) NO_COLOR_FLAG=1 ;;
+            --stage)
+                shift
+                is_stage "${1:-}" || { printf '%s\n' "$(copy option.no_stage "${1:-}" "$STAGE_NAMES")"; return 2; }
+                ONLY_STAGE="$1" ;;
+            *) printf '%s\n\n' "$(copy option.unknown "$1")"; usage; return 2 ;;
+        esac
+        shift
+    done
+    # --no-color is the standard NO_COLOR switch; the screen helpers (2.2) read it.
+    [ "$NO_COLOR_FLAG" = 1 ] && export NO_COLOR=1
+    screen_init
+    [ "$(id -u)" = 0 ] && { printf '%s\n' "$(copy stop.not_root)"; return 1; }
+
+    # A dry run changes nothing on the Mac: its log goes to a temporary file.
+    if [ "$DRY_RUN" = 1 ]; then
+        SOS_LOG="$(mktemp "$SOS_TMP/sos-dry-run.XXXXXX")"
+    else
+        mkdir -p "$SOS_HOME" || { printf '%s\n' "$(copy stop.cannot_create "$SOS_HOME")"; return 1; }
+    fi
+    SOS_BRAND="$(mktemp "$SOS_TMP/sos-brand.XXXXXX")"; printf '0\n' > "$SOS_BRAND"
+    SOS_SCREEN="$(mktemp "$SOS_TMP/sos-screen.XXXXXX")"   # Part 1's lines, for the fade
+    trap on_interrupt INT TERM
+    trap on_exit EXIT
+    SOS_STARTED="$SECONDS"
+    log_header "$cmd${ONLY_STAGE:+ --stage $ONLY_STAGE}"
+    run_all
+}
+
+# Loadable without running: a test can `source sos` and call one function.
+if [ "${BASH_SOURCE[0]:-$0}" = "$0" ]; then
+    main "$@"
+fi
