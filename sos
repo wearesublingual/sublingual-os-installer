@@ -448,10 +448,249 @@ placeholder() {
     ok "$(copy "stage.$1.done")"
 }
 
-stage_key()       { placeholder key "ask for the Sublingual key; store it in the keychain; check it"; }
-stage_skills()    { placeholder skills "clone sublingual/skills at its latest release tag"; }
-stage_decks()     { arrive "test-deck" 2; placeholder decks "clone each deck; .gitignore; author; prepare; the install commit"; }
+# ── Part 2 · The decks ──────────────────────────────────────────────────────
+
+# Which decks the key reaches (the forge's search lists everything the
+# account can see), keeping only …-deck repositories.
+deck_names() {
+    key_from_keychain | forge_api "repos/search?limit=50" | jq -r '.data[].name' 2>/dev/null | grep -E -- '-deck$'
+}
+
+# The deck's .gitignore: a Sublingual OS file, written whole every run,
+# whatever the deck's state (Shyam 12/12); a differing earlier one is backed up
+# outside the deck first.
+write_gitignore() { # DECK_DIR NAME
+    local std="$SOS_DIR/deck/deck.gitignore" bk
+    cmp -s "$std" "$1/.gitignore" && return 0
+    if [ -f "$1/.gitignore" ]; then
+        bk="$SOS_HOME/backups/$2"; mkdir -p "$bk"
+        cp -p "$1/.gitignore" "$bk/gitignore.$(date '+%Y%m%d-%H%M%S')"
+    fi
+    cat "$std" > "$1/.gitignore" && log "$2: .gitignore written"
+}
+
+# The deck's author: the operator's Forgejo name and email, set inside the deck
+# only (never for the whole Mac). No name on the account: its handle.
+set_author() { # DECK_DIR
+    local user name email
+    user="$(key_from_keychain | forge_api user)"
+    name="$(jq -r '.full_name // ""' <<< "$user")"; email="$(jq -r '.email // ""' <<< "$user")"
+    [ -n "$name" ] || { name="$(jq -r .login <<< "$user")"; log "no full name on the account: using its handle"; }
+    git -C "$1" config user.name "$name" && git -C "$1" config user.email "$email"
+    log "$(basename "$1"): author set to $name <$email>"
+}
+
+# ── Preparing a deck (the Claude Code adapter) ──────────────────────────────
+
+SOS_ADAPTER="$SOS_DIR/adapters/claude-code"
+SOS_IDENTITY_NAME="Sublingual OS"
+SOS_IDENTITY_EMAIL="noreply@wearesublingual.co"
+SOS_PLUGINS="document-skills@anthropic-agent-skills skill-creator@claude-plugins-official"
+
+# Anthropic's two plugins, installed for this deck (project scope). The
+# marketplace for document-skills is added once if missing.
+install_plugins() { # DECK_DIR
+    local p have markets
+    ( cd "$1" || exit 1
+      markets="$(claude plugin marketplace list 2>/dev/null)"
+      grep -q 'anthropic-agent-skills' <<< "$markets" \
+          || run claude plugin marketplace add anthropics/skills || exit 1
+      have="$(claude plugin list 2>/dev/null)"
+      for p in $SOS_PLUGINS; do
+          grep -qF "$p" <<< "$have" && continue
+          run claude plugin install "$p" --scope project || exit 1
+      done )
+}
+
+# Copies, never links: the skills (the -local suffix dropped), the voice, the
+# guard and the status line, from ~/decks/.sos/skills/ and the adapter.
+copy_deck_files() { # DECK_DIR
+    local d="$1/.claude" src name
+    mkdir -p "$d/skills" "$d/output-styles" "$d/hooks" || return 1
+    for src in "$SOS_HOME/skills/skills"/*/; do
+        name="$(basename "$src")"; name="${name%-local}"
+        mkdir -p "$d/skills/$name" && cp -R "$src". "$d/skills/$name/" || return 1
+    done
+    cp "$SOS_HOME/skills/output-styles/system-prompt.md" "$d/output-styles/" || return 1
+    cp "$SOS_ADAPTER/deck/.claude/hooks/guard.sh" "$SOS_ADAPTER/deck/.claude/hooks/statusline.sh" "$d/hooks/" || return 1
+    chmod +x "$d/hooks/"*.sh
+}
+
+# The install commit: once, as Sublingual OS (for this commit only), with only
+# the installer's own files; an empty marker on a first install with nothing
+# new. Skipped if the deck has changes of the operator's. Then pushed: a
+# refused push is reported, never pulled over.
+install_commit() { # DECK_DIR NAME OPERATOR_CHANGES(yes/no)
+    local dir="$1" name="$2" mac msg ours=".gitignore .claude/settings.json .claude/skills .claude/output-styles .claude/hooks"
+    if [ "$3" = yes ]; then
+        log "$name: the operator has changes of their own: no install commit"
+        warn "$(copy deck.commit_skipped "$name")"; return 0
+    fi
+    # shellcheck disable=SC2086  # the list of our own paths
+    git -C "$dir" add -- $ours >> "$SOS_LOG" 2>&1
+    if git -C "$dir" diff --cached --quiet; then
+        if [ -n "$(git -C "$dir" log --author="$SOS_IDENTITY_EMAIL" --grep='^sos: ' -1 --format=%h)" ]; then
+            log "$name: nothing new, and the install commit is already there"; return 0
+        fi
+    fi
+    mac="$(scutil --get ComputerName 2>/dev/null || hostname -s)"
+    msg="sos: Sublingual OS $SOS_VERSION installed on $mac"
+    run git -C "$dir" -c user.name="$SOS_IDENTITY_NAME" -c user.email="$SOS_IDENTITY_EMAIL" \
+        -c commit.gpgsign=false commit --allow-empty -m "$msg" \
+        || abort unknown "$(copy deck.prepare_failed "$name")" "$(copy deck.settings_bad.fix)"
+    if GIT_TERMINAL_PROMPT=0 run git -C "$dir" push; then
+        ok "$(copy deck.committed "$name")"
+    else
+        warn "$(copy deck.not_pushed "$name")"
+    fi
+}
+
+prepare_deck() { # DECK_DIR NAME
+    local dir="$1" name="$2" changes=no doctor status
+    # The operator's own changes, before we touch anything (ours: .gitignore,
+    # written just before, doesn't count).
+    status="$(git -C "$dir" status --porcelain)"
+    grep -vqE '^.. \.gitignore$' <<< "$status" && [ -n "$status" ] && changes=yes
+    WORK_STALL=180 work "$(copy deck.prepare.verb)" "$(copy deck.plugins.detail "$name")" install_plugins "$dir" \
+        || abort network "$(copy deck.prepare_failed "$name")" "$(copy tools.failed.fix)"
+    work "$(copy deck.prepare.verb)" "$(copy deck.prepare.detail "$name")" copy_deck_files "$dir" \
+        || abort permission "$(copy deck.prepare_failed "$name")" "$(copy deck.settings_bad.fix)"
+    # Our settings last and whole (installing a plugin writes into the file).
+    mkdir -p "$dir/.claude"
+    run "$SOS_ADAPTER/build-settings" "$name" "$dir/.claude/settings.json" \
+        || abort unknown "$(copy deck.prepare_failed "$name")" "$(copy deck.settings_bad.fix)"
+    # Claude Code's own check (no sign-in, no model): a broken file would
+    # silently switch off the sandbox, the guard and every rule.
+    doctor="$(cd "$dir" && claude doctor </dev/null 2>&1)"
+    printf '%s\n' "$doctor" >> "$SOS_LOG"
+    local invalid
+    invalid="$(grep -A3 'Invalid settings' <<< "$doctor")"
+    if grep -qF "$dir/.claude/settings.json" <<< "$invalid"; then
+        abort unknown "$(copy deck.settings_bad "$name")" "$(copy deck.settings_bad.fix)"
+    fi
+    ok "$(copy deck.prepared "$name")"
+    install_commit "$dir" "$name" "$changes"
+}
+
+stage_decks() {
+    local names name dir
+    names="$(deck_names)"
+    [ -n "$names" ] || abort unknown "$(copy decks.none)" "$(copy decks.none.fix)"
+    for name in $names; do
+        dir="$HOME/decks/$name"
+        if [ -d "$dir" ]; then
+            log "$name: a folder is already there; left as it is"
+            ok "$(copy decks.already "$name")"
+        else
+            GIT_TERMINAL_PROMPT=0 arrive_while "$name" git clone "https://$SOS_FORGE_HOST/sublingual/$name.git" "$dir" \
+                || abort network "$(copy decks.clone_failed "$name")" "$(copy key.forge_down.fix)"
+            ok "$(copy decks.ready "$name")"
+        fi
+        write_gitignore "$dir" "$name" || abort permission "$(copy decks.gitignore_failed "$name")" "$(copy tools.not_answering.fix)"
+        set_author "$dir"
+        [ -n "${SOS_ANSWERS:-}" ] && printf 'deck=%s\n' "$name" >> "$SOS_ANSWERS"
+        prepare_deck "$dir" "$name"
+    done
+}
 stage_check()     { placeholder check "check everything; write the record; the payoff and the handoff"; }
+
+# ── Part 2 · The key ────────────────────────────────────────────────────────
+
+SOS_FORGE_HOST="forge.wearesublingual.co"
+
+# forge_api PATH: GET the forge's API with the key read from standard input
+# (never on a command line). Prints the body; returns curl's status. The
+# HTTP code goes to FORGE_CODE_FILE.
+forge_api() {
+    local key
+    IFS= read -r key
+    printf 'Authorization: token %s\n' "$key" \
+        | "${CURL[@]/-fsSL/-sSL}" -H @- -w '%{http_code}' -o "$SOS_TMP/forge-body.$$" \
+            "https://$SOS_FORGE_HOST/api/v1/$1" > "$SOS_TMP/forge-code.$$" 2>/dev/null
+    local rc=$?
+    cat "$SOS_TMP/forge-body.$$" 2>/dev/null; rm -f "$SOS_TMP/forge-body.$$"
+    return "$rc"
+}
+forge_code() { cat "$SOS_TMP/forge-code.$$" 2>/dev/null; rm -f "$SOS_TMP/forge-code.$$"; }
+
+# key_from_keychain: the saved key for the forge, if any (git's keychain helper).
+key_from_keychain() {
+    printf 'protocol=https\nhost=%s\n\n' "$SOS_FORGE_HOST" \
+        | GIT_TERMINAL_PROMPT=0 git credential fill 2>/dev/null | awk -F= '$1 == "password" { print substr($0, 10) }'
+}
+
+stage_key() {
+    local key body code login tries=0
+    # A rerun: a saved key the forge still accepts needs no question.
+    key="$(key_from_keychain)"
+    if [ -n "$key" ]; then
+        body="$(printf '%s\n' "$key" | forge_api user)"; code="$(forge_code)"
+        if [ "$code" = 200 ]; then
+            log "a saved key is accepted by the forge (account $(jq -r .login <<< "$body"))"
+            ok "$(copy key.already)"; return 0
+        fi
+        log "the saved key wasn't accepted (HTTP $code): asking for it"
+    fi
+    { : </dev/tty; } 2>/dev/null || abort permission "$(copy key.no_keyboard)" "$(copy key.no_keyboard.fix)"
+
+    while [ "$tries" -lt 3 ]; do
+        tries=$(( tries + 1 ))
+        # Typing stops showing before the prompt appears, so even an instant
+        # paste can't show; it shows again afterwards, whatever happens.
+        stty -echo < /dev/tty 2>/dev/null
+        printf '\n  %s ' "$(copy key.prompt)" > /dev/tty
+        cursor_show
+        IFS= read -r key < /dev/tty
+        stty echo < /dev/tty 2>/dev/null
+        cursor_hide
+        printf '\n' > /dev/tty
+        key="$(printf '%s' "$key" | tr -d '[:space:]')"
+        [ -n "$key" ] || continue
+        body="$(printf '%s\n' "$key" | forge_api user)"; code="$(forge_code)"
+        case "$code" in
+            200) break ;;
+            401|403) log "the key wasn't accepted (HTTP $code)"; warn "$(copy key.wrong)"; key="" ;;
+            *) abort network "$(copy key.forge_down)" "$(copy key.forge_down.fix)" ;;
+        esac
+    done
+    [ -n "$key" ] && [ "$code" = 200 ] || abort permission "$(copy key.gave_up)" "$(copy key.gave_up.fix)"
+
+    login="$(jq -r .login <<< "$body")"
+    printf 'protocol=https\nhost=%s\nusername=%s\npassword=%s\n\n' "$SOS_FORGE_HOST" "$login" "$key" \
+        | git credential approve 2>/dev/null
+    [ "$(key_from_keychain)" = "$key" ] || abort unknown "$(copy key.not_saved)" "$(copy key.not_saved.fix)"
+    record_set forge_account "$login"
+    log "the key is saved in the keychain for $SOS_FORGE_HOST (account $login)"
+    ok "$(copy stage.key.done)"
+}
+
+# ── Part 2 · The skills ─────────────────────────────────────────────────────
+
+SOS_SKILLS_REPO="https://$SOS_FORGE_HOST/sublingual/skills.git"
+
+# The skills, at their latest release tag (vN.N.N only: never a test tag),
+# fetched into ~/decks/.sos/skills/ (the source the decks copy from), then
+# checked with their own check-skills.sh. Already there: left as it is.
+stage_skills() {
+    local dir="$SOS_HOME/skills" tags tag have
+    if [ -d "$dir/.git" ]; then
+        have="$(git -C "$dir" describe --tags --exact-match 2>/dev/null)"
+        log "skills already at ${have:-an unknown version}: left as they are"
+        ok "$(copy skills.already "${have:-?}")"; return 0
+    fi
+    tags="$(GIT_TERMINAL_PROMPT=0 git ls-remote --tags --refs "$SOS_SKILLS_REPO" 2>>"$SOS_LOG")" \
+        || abort network "$(copy skills.failed)" "$(copy key.forge_down.fix)"
+    tag="$(printf '%s\n' "$tags" | awk -F/ '{ print $NF }' | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | sort -V | tail -1)"
+    [ -n "$tag" ] || abort unknown "$(copy skills.no_release)" "$(copy tools.not_answering.fix)"
+    log "the skills' latest release: $tag"
+    GIT_TERMINAL_PROMPT=0 work "$(copy stage.skills.verb)" "$(copy stage.skills.detail)" \
+        git -c advice.detachedHead=false clone --depth 1 --branch "$tag" "$SOS_SKILLS_REPO" "$dir" \
+        || abort network "$(copy skills.failed)" "$(copy key.forge_down.fix)"
+    run /bin/bash "$dir/scripts/check-skills.sh" \
+        || abort unknown "$(copy skills.check_failed)" "$(copy tools.not_answering.fix)"
+    record_set skills_tag "$tag"
+    ok "$(copy stage.skills.done "$tag")"
+}
 
 # ── Running the stages ──────────────────────────────────────────────────────
 
@@ -502,7 +741,8 @@ run_all() {
         fi
         run_stage "$n" "$name" || return 1
         if [ "$name" = check ] && [ -z "$ONLY_STAGE" ]; then
-            splash_close "$(( SECONDS - SOS_STARTED ))" "test-deck"   # the real deck from 6.3
+            splash_close "$(( SECONDS - SOS_STARTED ))" \
+                "$(awk -F= '$1 == "deck" { print $2; exit }' "${SOS_ANSWERS:-/dev/null}" 2>/dev/null)"
         fi
         if [ "$DRY_RUN" = 1 ] && [ "$name" = "plan" ] && [ -z "$ONLY_STAGE" ]; then
             log "dry run: stopping after the plan"
@@ -524,6 +764,7 @@ on_interrupt() {
 }
 
 on_exit() {
+    { : </dev/tty; } 2>/dev/null && stty echo < /dev/tty 2>/dev/null   # typing shows again
     # Stop keeping the password warm, and forget it.
     if [ -n "$SOS_SUDO_PID" ]; then kill "$SOS_SUDO_PID" 2>/dev/null; sudo -k; fi
     [ -n "$STAGE_RESULT" ] && rm -f "$STAGE_RESULT"

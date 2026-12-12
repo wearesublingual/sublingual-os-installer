@@ -7,18 +7,24 @@
 #   tests/drive [ARGS…]      run inside a bench Mac: tests/drive install
 #
 # Env: SOS (the installer's path), DRIVE_TIMEOUT (seconds, default 900),
-# DRIVE_PASSWORD (default: the bench's test password).
+# DRIVE_PASSWORD (default: the bench's test password), DRIVE_KEY_FILE (the
+# Sublingual key), DRIVE_WRONG_FIRST (type a wrong key once first).
 
 set timeout [expr {[info exists env(DRIVE_TIMEOUT)] ? $env(DRIVE_TIMEOUT) : 900}]
 set sos [expr {[info exists env(SOS)] ? $env(SOS) : "/Volumes/My Shared Files/installer/sos"}]
 set password [expr {[info exists env(DRIVE_PASSWORD)] ? $env(DRIVE_PASSWORD) : "admin"}]
 set phone [expr {[info exists env(DRIVE_PHONE)] ? $env(DRIVE_PHONE) : "yes"}]
+# The Sublingual key, from a file only its owner can read (never on a command line).
+set key ""
+if {[info exists env(DRIVE_KEY_FILE)]} { set f [open $env(DRIVE_KEY_FILE)]; set key [string trim [read $f]]; close $f }
+set wrong_first [info exists env(DRIVE_WRONG_FIRST)]
 
 spawn $sos {*}$argv
 expect {
     "Return to begin" { send "\r"; exp_continue }
     "password:"       { send "$password\r"; exp_continue }
     "yes or no"       { send "$phone\r"; exp_continue }
+    "Sublingual key"  { if {$wrong_first} { set wrong_first 0; send "not-a-real-key\r" } else { send "$key\r" }; exp_continue }
     "open it"         { send "\r"; exp_continue }
     timeout           { puts "\ndrive: nothing happened for $timeout seconds"; exit 2 }
     eof

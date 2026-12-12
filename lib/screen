@@ -15,7 +15,7 @@
 #   ask PROMPT              one question, read from the keyboard (/dev/tty)
 #   splash_hello, threshold, splash_close   the opening, the turn into Part 2
 #                           (Part 1 fading first), and the closing splash
-#   arrive NAME SECONDS     the deck's name lighting up letter by letter
+#   arrive_while NAME CMD…  the deck's name lighting up while it downloads
 # With WORK_STALL=SECONDS, work stops a command whose output hasn't moved for
 # that long and returns 124 (a stalled download).
 
@@ -322,20 +322,33 @@ threshold() {
 }
 
 # The deck arrives as its own name: dim letters light up one at a time.
-# (From slice 5.3 the lighting follows the real download.)
-arrive() { # NAME SECONDS
-    local s="$1" n=${#1} k j
-    if [ "$SCREEN_MOTION" != 1 ]; then printf '  … %s\n' "$s"; return 0; fi
-    for (( k = 0; k <= n; k++ )); do
+# arrive_while NAME CMD…: the name lights up while CMD runs (output to the
+# log); the last letter lights when it's done. Returns CMD's status.
+arrive_while() {
+    local s="$1" n=${#1} k=0 j pid status
+    shift
+    log "run: $*"
+    if [ "$SCREEN_MOTION" != 1 ]; then printf '  … %s\n' "$s"; "$@" >> "$SOS_LOG" 2>&1 </dev/null; return $?; fi
+    "$@" >> "$SOS_LOG" 2>&1 </dev/null &
+    pid=$!
+    trap 'kill_tree "$pid"; printf "\r\033[K\033[?25h"; exit 130' INT TERM
+    cursor_hide
+    while :; do
+        kill -0 "$pid" 2>/dev/null || k=$n
         printf '\r\033[K  %s%s%s  ' "$(stop_colour "${DRIFT[$(( k % 8 ))]}")" "${RING[$(( k % 8 ))]}" "$RESET"
         for (( j = 0; j < n; j++ )); do
             if [ "$j" -lt "$k" ]; then printf '%s%s ' "$(grad "$j" "$n")" "${s:j:1}"
             else printf '%s%s ' "$DIM" "${s:j:1}"; fi
             printf '%s' "$RESET"
         done
-        sleep "$(awk -v t="$2" -v n="$n" 'BEGIN { printf "%.2f", t / (n + 1) }')"
+        [ "$k" -ge "$n" ] && break
+        [ "$k" -lt $(( n - 1 )) ] && k=$(( k + 1 ))
+        sleep 0.25
     done
-    printf '\r\033[K'
+    wait "$pid"; status=$?
+    trap - INT TERM
+    sleep 0.4; printf '\r\033[K'; cursor_show
+    return "$status"
 }
 
 # The closing splash mirrors the hello: the rule, the wordmark, the ring, then
