@@ -30,9 +30,30 @@ SOS_BRAND=""                               # scratch file: brand lines used so f
 SOS_SCREEN=""                              # scratch file: Part 1's lines, for the fade
 SOS_STARTED=0                              # when this run began (seconds)
 SOS_ANSWERS=""                             # scratch file: the operator's answers
+SOS_SUDO_PID=""                            # the keep-alive, so the password is asked once
+
+# ── Settings ────────────────────────────────────────────────────────────────
+
+SOS_MIN_FREE_GB="${SOS_MIN_FREE_GB:-10}"   # the base takes ~5-7 GB (measured 12/12); 10 leaves room
+SOS_FORGE_HOST="forge.wearesublingual.co"
+SOS_SKILLS_REPO="https://$SOS_FORGE_HOST/sublingual/skills.git"
+SOS_ADAPTER="$SOS_DIR/adapters/claude-code"
+SOS_IDENTITY_NAME="Sublingual OS"          # the author of the install commit
+SOS_IDENTITY_EMAIL="noreply@wearesublingual.co"
+SOS_PLUGINS="document-skills@anthropic-agent-skills skill-creator@claude-plugins-official"
+SOS_MODEL_URL="https://huggingface.co/ggerganov/whisper.cpp/resolve/5359861c739e955e79d9a303bcbc70fb988958b1/ggml-large-v3-turbo-q5_0.bin"
+SOS_MODEL_SHA="394221709cd5ad1f40c46e6031ca61bce88931e6e088c188294c6d5a55ffa7e2"
+
 # Every download we make gives up if it stalls (under 1 KB/s for a minute),
-# and curl's own retries fetch it again.
-CURL=(curl --proto '=https' --tlsv1.2 -fsSL --retry 3 --speed-limit 1024 --speed-time 60)
+# and curl's own retries fetch it again. CURL_API answers with the HTTP code
+# instead of failing (the forge's API: 401 means a wrong key).
+CURL_API=(curl --proto '=https' --tlsv1.2 -sSL --retry 3 --speed-limit 1024 --speed-time 60)
+CURL=("${CURL_API[@]}" -f)
+# Homebrew, for this run only: no analytics, no hints.
+export HOMEBREW_NO_ANALYTICS=1 HOMEBREW_NO_ENV_HINTS=1
+
+# The stall rule (Shyam 12/12): no progress at all for 2 minutes is a stall.
+SOS_STALL=120
 
 DRY_RUN=0
 ONLY_STAGE=""
@@ -99,7 +120,6 @@ abort() {
 
 # ── Part 1 · Base ───────────────────────────────────────────────────────────
 
-SOS_MIN_FREE_GB="${SOS_MIN_FREE_GB:-10}"   # the base takes ~5 GB (measured 12/12); 10 leaves room
 
 # preflight_gather FILE: what this Mac is, as key=value lines. Reads only; never
 # calls git or python3 (on a new Mac they are stubs that open Apple's dialog).
@@ -167,7 +187,6 @@ stage_plan() {
 
 # ── Homebrew, and the Mac password ──────────────────────────────────────────
 
-SOS_SUDO_PID=""   # the keep-alive, so the password is asked once for the whole run
 
 # Where Homebrew lives: /opt/homebrew on an Apple chip, /usr/local on Intel.
 brew_path() {
@@ -222,11 +241,11 @@ stage_homebrew() {
         script="$(mktemp "$SOS_TMP/homebrew-install.XXXXXX")"
         run "${CURL[@]}" \
             https://raw.githubusercontent.com/Homebrew/install/HEAD/install.sh -o "$script" \
-            || abort network "$(copy homebrew.failed)" "$(copy homebrew.failed.fix)"
+            || abort network "$(copy homebrew.failed)" "$(copy fix.network_log)"
         NONINTERACTIVE=1 work "$(copy stage.homebrew.verb)" "$(copy stage.homebrew.detail)" /bin/bash "$script" \
-            || abort network "$(copy homebrew.failed)" "$(copy homebrew.failed.fix)"
+            || abort network "$(copy homebrew.failed)" "$(copy fix.network_log)"
         rm -f "$script"
-        brew="$(brew_path)" || abort unknown "$(copy homebrew.failed)" "$(copy homebrew.failed.fix)"
+        brew="$(brew_path)" || abort unknown "$(copy homebrew.failed)" "$(copy fix.network_log)"
         ok "$(copy stage.homebrew.done)"
     fi
     # One labelled line, so Homebrew works in every new Terminal window
@@ -242,7 +261,138 @@ stage_homebrew() {
     fi
 }
 
+# ── The tools ───────────────────────────────────────────────────────────────
+
+
+# record_installed NAME: a first-run fact the record keeps (slice 6.2): we
+# installed NAME, so an uninstall may remove it. A rerun never overwrites it.
+record_installed() {
+    local rec="$SOS_HOME/record"
+    grep -qsx "installed=$1" "$rec" || printf 'installed=%s\n' "$1" >> "$rec"
+}
+
+# record_set KEY VALUE: a first-run fact the record keeps (never overwritten).
+record_set() {
+    local rec="$SOS_HOME/record"
+    grep -qs "^$1=" "$rec" || printf '%s=%s\n' "$1" "$2" >> "$rec"
+}
+
+# add_path_line DIR: one labelled line in ~/.zprofile putting DIR on the PATH,
+# unless one of zsh's start files already mentions it.
+add_path_line() {
+    if ! grep -qs "$1" "$HOME/.zprofile" "$HOME/.zshrc" "$HOME/.zshenv"; then
+        # shellcheck disable=SC2016  # written literally, expanded by each new shell
+        printf '\nexport PATH="%s:$PATH"  # added by Sublingual OS\n' "$1" >> "$HOME/.zprofile"
+        log "added $1 to the PATH in ~/.zprofile"
+    fi
+}
+
+model_ok() { # the speech model is there and matches its fingerprint
+    [ -f "$SOS_HOME/models/whisper.bin" ] || return 1
+    [ "$(shasum -a 256 "$SOS_HOME/models/whisper.bin" | awk '{ print $1 }')" = "$SOS_MODEL_SHA" ]
+}
+
+stage_tools() {
+    local brewfile="$SOS_DIR/base/mac/Brewfile" name missing="" tools script tmp
+
+    # 1. Homebrew's tools: only what's missing.
+    # Only lines that look like a tool's name (Homebrew may print other lines).
+    for name in $(brew bundle list --formula --file="$brewfile" 2>/dev/null | grep -E '^[a-z0-9][a-z0-9@+._-]*$'); do
+        brew list --formula "$name" >/dev/null 2>&1 || missing="$missing $name"
+    done
+    log "Brewfile, missing:${missing:- nothing}"
+    if [ -n "$missing" ]; then
+        # A download crawling (under 20 MB of progress in 2 minutes, counting
+        # the log, Homebrew's downloads and its installed packages) is usually
+        # one stuck connection: a fresh one is fast (found 12/12). Restart, up
+        # to twice (what's downloaded is kept). Then carry on patiently with no
+        # floor, so a slow connection still finishes; stop only after 2
+        # minutes of no progress at all (Shyam 12/12).
+        local tries=0 status=124 floor
+        while [ "$status" = 124 ] && [ "$tries" -lt 4 ]; do
+            tries=$(( tries + 1 ))
+            if [ "$tries" -le 3 ]; then floor=20480; else floor=1; fi
+            [ "$tries" -gt 1 ] && [ "$tries" -le 3 ] && warn "$(copy tools.stalled_retry)"
+            WORK_STALL=$SOS_STALL WORK_STALL_KB=$floor WORK_WATCH="$(brew --cache) $(brew --cellar)" \
+                work "$(copy stage.tools.verb)" "$(copy tools.detail.brew)" \
+                brew bundle install --file="$brewfile" --no-upgrade
+            status=$?
+        done
+        [ "$status" = 124 ] && abort network "$(copy tools.stalled)" "$(copy tools.stalled.fix)"
+        [ "$status" = 0 ] || abort network "$(copy tools.failed)" "$(copy fix.network_log)"
+        for name in $missing; do record_installed "$name"; done
+    fi
+
+    # 2. Claude Code, by Anthropic's own installer (it updates itself).
+    if ! command -v claude >/dev/null 2>&1; then
+        script="$(mktemp "$SOS_TMP/claude-install.XXXXXX")"
+        run "${CURL[@]}" https://claude.ai/install.sh -o "$script" \
+            || abort network "$(copy tools.failed)" "$(copy fix.network_log)"
+        work "$(copy stage.tools.verb)" "$(copy tools.detail.claude)" /bin/bash "$script" \
+            || abort network "$(copy tools.failed)" "$(copy fix.network_log)"
+        rm -f "$script"
+        record_installed claude-code
+    fi
+
+    # 3. markitdown, through uv, with its document readers.
+    tools="$(uv tool list 2>/dev/null)"
+    if ! grep -q '^markitdown ' <<< "$tools"; then
+        # uv's own Python 3.12, never Apple's 3.9 (with 3.9, uv quietly picks a
+        # years-old markitdown); and 0.1 or newer, so that can't happen silently.
+        work "$(copy stage.tools.verb)" "$(copy tools.detail.markitdown)" \
+            uv tool install --python 3.12 'markitdown[all]>=0.1' \
+            || abort network "$(copy tools.failed)" "$(copy fix.network_log)"
+        record_installed markitdown
+    fi
+    add_path_line "$HOME/.local/bin"
+    export PATH="$HOME/.local/bin:$PATH"
+
+    # 4. The speech model: downloaded, then kept only if its fingerprint matches.
+    if ! model_ok; then
+        mkdir -p "$SOS_HOME/models"
+        tmp="$SOS_HOME/models/whisper.bin.download"
+        work "$(copy stage.tools.verb)" "$(copy tools.detail.model)" \
+            "${CURL[@]}" -C - "$SOS_MODEL_URL" -o "$tmp" \
+            || abort network "$(copy tools.model_bad)" "$(copy fix.network)"
+        if [ "$(shasum -a 256 "$tmp" | awk '{ print $1 }')" != "$SOS_MODEL_SHA" ]; then
+            rm -f "$tmp"
+            abort network "$(copy tools.model_bad)" "$(copy fix.network)"
+        fi
+        mv "$tmp" "$SOS_HOME/models/whisper.bin"
+        record_installed speech-model
+    fi
+
+    # 5. Every tool answers.
+    tools_answer
+    ok "$(copy stage.tools.done)"
+}
+
+# tools_answer: every tool the decks use is there (stops with the first missing).
+tools_answer() {
+    local name
+    for name in git jq uv pandoc pdftotext pdftoppm tesseract ffmpeg whisper-cli claude markitdown; do
+        command -v "$name" >/dev/null 2>&1 \
+            || abort unknown "$(copy tools.not_answering "$name")" "$(copy fix.retry)"
+    done
+    model_ok || abort network "$(copy tools.model_bad)" "$(copy fix.network)"
+    log "every tool answers: $(claude --version 2>/dev/null) · $(whisper-cli --version 2>&1 | head -1)"
+}
+
+# The folders: created only if missing; never touched if they're there.
+stage_folders() {
+    local d
+    for d in "$HOME/decks" "$SOS_HOME" "$SOS_HOME/models"; do
+        [ -d "$d" ] || { mkdir -p "$d" && log "created $d"; } \
+            || abort permission "$(copy stop.cannot_create "$d")"
+    done
+    ok "$(copy stage.folders.done)"
+}
+
 # ── The phone question (asked up front, applied in Part 1's adapter stage) ──
+
+# answer KEY: the operator's answer (or a deck's name) kept for later stages;
+# with several, one per line.
+answer() { awk -F= -v k="$1" '$1 == k { print $2 }' "${SOS_ANSWERS:-/dev/null}" 2>/dev/null; }
 
 # ask_phone: asked right after the plan's Return, with the password, so every
 # question comes before the long wait. The answer waits in SOS_ANSWERS.
@@ -268,10 +418,10 @@ ask_phone() {
 # merged into ~/.claude/settings.json with jq. The operator's file is backed up
 # first and nothing else in it changes; an unreadable file is left alone.
 stage_adapter() {
-    local file="$HOME/.claude/settings.json" answer backup merged
-    answer="$(awk -F= '$1 == "phone" { print $2 }' "${SOS_ANSWERS:-/dev/null}" 2>/dev/null)"
-    [ -n "$answer" ] || { ask_phone; answer="$(awk -F= '$1 == "phone" { print $2 }' "${SOS_ANSWERS:-/dev/null}" 2>/dev/null)"; }
-    if [ "$answer" != yes ]; then ok "$(copy adapter.off)"; return 0; fi
+    local file="$HOME/.claude/settings.json" phone backup merged
+    phone="$(answer phone)"
+    [ -n "$phone" ] || { ask_phone; phone="$(answer phone)"; }
+    if [ "$phone" != yes ]; then ok "$(copy adapter.off)"; return 0; fi
 
     if [ ! -f "$file" ]; then
         mkdir -p "$HOME/.claude"
@@ -310,142 +460,108 @@ stage_app() {
         log "the Claude app is already in /Applications"
         ok "$(copy app.already)"; return 0
     fi
-    WORK_STALL=180 WORK_WATCH="$(brew --cache)" \
+    WORK_STALL=$SOS_STALL WORK_WATCH="$(brew --cache)" \
         work "$(copy stage.app.verb)" "$(copy stage.app.detail)" brew install --cask claude \
-        || abort network "$(copy app.failed)" "$(copy tools.failed.fix)"
-    [ -d /Applications/Claude.app ] || abort unknown "$(copy app.failed)" "$(copy tools.failed.fix)"
+        || abort network "$(copy app.failed)" "$(copy fix.network_log)"
+    [ -d /Applications/Claude.app ] || abort unknown "$(copy app.failed)" "$(copy fix.network_log)"
     record_installed claude-app
     ok "$(copy stage.app.done)"
 }
 
-# ── The tools ───────────────────────────────────────────────────────────────
+# ── Part 2 · The key ────────────────────────────────────────────────────────
 
-SOS_MODEL_URL="https://huggingface.co/ggerganov/whisper.cpp/resolve/5359861c739e955e79d9a303bcbc70fb988958b1/ggml-large-v3-turbo-q5_0.bin"
-SOS_MODEL_SHA="394221709cd5ad1f40c46e6031ca61bce88931e6e088c188294c6d5a55ffa7e2"
 
-# record_installed NAME: a first-run fact the record keeps (slice 6.2): we
-# installed NAME, so an uninstall may remove it. A rerun never overwrites it.
-record_installed() {
-    local rec="$SOS_HOME/record"
-    grep -qsx "installed=$1" "$rec" || printf 'installed=%s\n' "$1" >> "$rec"
+# forge_api PATH: GET the forge's API with the key read from standard input
+# (never on a command line). Prints the body; returns curl's status. The HTTP
+# code is kept for forge_code to read.
+forge_api() {
+    local key
+    IFS= read -r key
+    printf 'Authorization: token %s\n' "$key" \
+        | "${CURL_API[@]}" -H @- -w '%{http_code}' -o "$SOS_TMP/forge-body.$$" \
+            "https://$SOS_FORGE_HOST/api/v1/$1" > "$SOS_TMP/forge-code.$$" 2>/dev/null
+    local rc=$?
+    cat "$SOS_TMP/forge-body.$$" 2>/dev/null; rm -f "$SOS_TMP/forge-body.$$"
+    return "$rc"
+}
+forge_code() { cat "$SOS_TMP/forge-code.$$" 2>/dev/null; rm -f "$SOS_TMP/forge-code.$$"; }
+
+# key_from_keychain: the saved key for the forge, if any (git's keychain helper).
+key_from_keychain() {
+    printf 'protocol=https\nhost=%s\n\n' "$SOS_FORGE_HOST" \
+        | GIT_TERMINAL_PROMPT=0 git credential fill 2>/dev/null | awk -F= '$1 == "password" { print substr($0, 10) }'
 }
 
-# record_set KEY VALUE: a first-run fact the record keeps (never overwritten).
-record_set() {
-    local rec="$SOS_HOME/record"
-    grep -qs "^$1=" "$rec" || printf '%s=%s\n' "$1" "$2" >> "$rec"
-}
-
-# add_path_line DIR: one labelled line in ~/.zprofile putting DIR on the PATH,
-# unless one of zsh's start files already mentions it.
-add_path_line() {
-    if ! grep -qs "$1" "$HOME/.zprofile" "$HOME/.zshrc" "$HOME/.zshenv"; then
-        # shellcheck disable=SC2016  # written literally, expanded by each new shell
-        printf '\nexport PATH="%s:$PATH"  # added by Sublingual OS\n' "$1" >> "$HOME/.zprofile"
-        log "added $1 to the PATH in ~/.zprofile"
-    fi
-}
-
-model_ok() { # the speech model is there and matches its fingerprint
-    [ -f "$SOS_HOME/models/whisper.bin" ] || return 1
-    [ "$(shasum -a 256 "$SOS_HOME/models/whisper.bin" | awk '{ print $1 }')" = "$SOS_MODEL_SHA" ]
-}
-
-stage_tools() {
-    local brewfile="$SOS_DIR/base/mac/Brewfile" name missing="" tools script tmp
-    export HOMEBREW_NO_ANALYTICS=1 HOMEBREW_NO_ENV_HINTS=1   # for this run only
-
-    # 1. Homebrew's tools: only what's missing.
-    # Only lines that look like a tool's name (Homebrew may print other lines).
-    for name in $(brew bundle list --formula --file="$brewfile" 2>/dev/null | grep -E '^[a-z0-9][a-z0-9@+._-]*$'); do
-        brew list --formula "$name" >/dev/null 2>&1 || missing="$missing $name"
-    done
-    log "Brewfile, missing:${missing:- nothing}"
-    if [ -n "$missing" ]; then
-        # A download crawling (under 20 MB of progress in 2 minutes, counting
-        # the log, Homebrew's downloads and its installed packages) is usually
-        # one stuck connection: a fresh one is fast (found 12/12). Restart, up
-        # to twice (what's downloaded is kept). Then carry on patiently with no
-        # floor, so a slow connection still finishes; stop only after 2
-        # minutes of no progress at all (Shyam 12/12).
-        local tries=0 status=124 window floor
-        while [ "$status" = 124 ] && [ "$tries" -lt 4 ]; do
-            tries=$(( tries + 1 ))
-            if [ "$tries" -le 3 ]; then window=120; floor=20480; else window=120; floor=1; fi
-            [ "$tries" -gt 1 ] && [ "$tries" -le 3 ] && warn "$(copy tools.stalled_retry)"
-            WORK_STALL=$window WORK_STALL_KB=$floor WORK_WATCH="$(brew --cache) $(brew --cellar)" \
-                work "$(copy stage.tools.verb)" "$(copy tools.detail.brew)" \
-                brew bundle install --file="$brewfile" --no-upgrade
-            status=$?
-        done
-        [ "$status" = 124 ] && abort network "$(copy tools.stalled)" "$(copy tools.stalled.fix)"
-        [ "$status" = 0 ] || abort network "$(copy tools.failed)" "$(copy tools.failed.fix)"
-        for name in $missing; do record_installed "$name"; done
-    fi
-
-    # 2. Claude Code, by Anthropic's own installer (it updates itself).
-    if ! command -v claude >/dev/null 2>&1; then
-        script="$(mktemp "$SOS_TMP/claude-install.XXXXXX")"
-        run "${CURL[@]}" https://claude.ai/install.sh -o "$script" \
-            || abort network "$(copy tools.failed)" "$(copy tools.failed.fix)"
-        work "$(copy stage.tools.verb)" "$(copy tools.detail.claude)" /bin/bash "$script" \
-            || abort network "$(copy tools.failed)" "$(copy tools.failed.fix)"
-        rm -f "$script"
-        record_installed claude-code
-    fi
-
-    # 3. markitdown, through uv, with its document readers.
-    tools="$(uv tool list 2>/dev/null)"
-    if ! grep -q '^markitdown ' <<< "$tools"; then
-        # uv's own Python 3.12, never Apple's 3.9 (with 3.9, uv quietly picks a
-        # years-old markitdown); and 0.1 or newer, so that can't happen silently.
-        work "$(copy stage.tools.verb)" "$(copy tools.detail.markitdown)" \
-            uv tool install --python 3.12 'markitdown[all]>=0.1' \
-            || abort network "$(copy tools.failed)" "$(copy tools.failed.fix)"
-        record_installed markitdown
-    fi
-    add_path_line "$HOME/.local/bin"
-    export PATH="$HOME/.local/bin:$PATH"
-
-    # 4. The speech model: downloaded, then kept only if its fingerprint matches.
-    if ! model_ok; then
-        mkdir -p "$SOS_HOME/models"
-        tmp="$SOS_HOME/models/whisper.bin.download"
-        work "$(copy stage.tools.verb)" "$(copy tools.detail.model)" \
-            "${CURL[@]}" -C - "$SOS_MODEL_URL" -o "$tmp" \
-            || abort network "$(copy tools.model_bad)" "$(copy tools.model_bad.fix)"
-        if [ "$(shasum -a 256 "$tmp" | awk '{ print $1 }')" != "$SOS_MODEL_SHA" ]; then
-            rm -f "$tmp"
-            abort network "$(copy tools.model_bad)" "$(copy tools.model_bad.fix)"
+stage_key() {
+    local key body code login tries=0
+    # A rerun: a saved key the forge still accepts needs no question.
+    key="$(key_from_keychain)"
+    if [ -n "$key" ]; then
+        body="$(printf '%s\n' "$key" | forge_api user)"; code="$(forge_code)"
+        if [ "$code" = 200 ]; then
+            log "a saved key is accepted by the forge (account $(jq -r .login <<< "$body"))"
+            ok "$(copy key.already)"; return 0
         fi
-        mv "$tmp" "$SOS_HOME/models/whisper.bin"
-        record_installed speech-model
+        log "the saved key wasn't accepted (HTTP $code): asking for it"
     fi
+    { : </dev/tty; } 2>/dev/null || abort permission "$(copy key.no_keyboard)" "$(copy key.no_keyboard.fix)"
 
-    # 5. Every tool answers.
-    tools_answer
-    ok "$(copy stage.tools.done)"
+    while [ "$tries" -lt 3 ]; do
+        tries=$(( tries + 1 ))
+        # Typing stops showing before the prompt appears, so even an instant
+        # paste can't show; it shows again afterwards, whatever happens.
+        stty -echo < /dev/tty 2>/dev/null
+        printf '\n  %s ' "$(copy key.prompt)" > /dev/tty
+        cursor_show
+        IFS= read -r key < /dev/tty
+        stty echo < /dev/tty 2>/dev/null
+        cursor_hide
+        printf '\n' > /dev/tty
+        key="$(printf '%s' "$key" | tr -d '[:space:]')"
+        [ -n "$key" ] || continue
+        body="$(printf '%s\n' "$key" | forge_api user)"; code="$(forge_code)"
+        case "$code" in
+            200) break ;;
+            401|403) log "the key wasn't accepted (HTTP $code)"; warn "$(copy key.wrong)"; key="" ;;
+            *) abort network "$(copy key.forge_down)" "$(copy fix.network)" ;;
+        esac
+    done
+    [ -n "$key" ] && [ "$code" = 200 ] || abort permission "$(copy key.gave_up)" "$(copy key.gave_up.fix)"
+
+    login="$(jq -r .login <<< "$body")"
+    printf 'protocol=https\nhost=%s\nusername=%s\npassword=%s\n\n' "$SOS_FORGE_HOST" "$login" "$key" \
+        | git credential approve 2>/dev/null
+    [ "$(key_from_keychain)" = "$key" ] || abort unknown "$(copy key.not_saved)" "$(copy fix.retry)"
+    record_set forge_account "$login"
+    log "the key is saved in the keychain for $SOS_FORGE_HOST (account $login)"
+    ok "$(copy stage.key.done)"
 }
 
-# tools_answer: every tool the decks use is there (stops with the first missing).
-tools_answer() {
-    local name
-    for name in git jq uv pandoc pdftotext pdftoppm tesseract ffmpeg whisper-cli claude markitdown; do
-        command -v "$name" >/dev/null 2>&1 \
-            || abort unknown "$(copy tools.not_answering "$name")" "$(copy tools.not_answering.fix)"
-    done
-    model_ok || abort network "$(copy tools.model_bad)" "$(copy tools.model_bad.fix)"
-    log "every tool answers: $(claude --version 2>/dev/null) · $(whisper-cli --version 2>&1 | head -1)"
-}
+# ── Part 2 · The skills ─────────────────────────────────────────────────────
 
-# The folders: created only if missing; never touched if they're there.
-stage_folders() {
-    local d
-    for d in "$HOME/decks" "$SOS_HOME" "$SOS_HOME/models"; do
-        [ -d "$d" ] || { mkdir -p "$d" && log "created $d"; } \
-            || abort permission "$(copy stop.cannot_create "$d")"
-    done
-    ok "$(copy stage.folders.done)"
+
+# The skills, at their latest release tag (vN.N.N only: never a test tag),
+# fetched into ~/decks/.sos/skills/ (the source the decks copy from), then
+# checked with their own check-skills.sh. Already there: left as it is.
+stage_skills() {
+    local dir="$SOS_HOME/skills" tags tag have
+    if [ -d "$dir/.git" ]; then
+        have="$(git -C "$dir" describe --tags --exact-match 2>/dev/null)"
+        log "skills already at ${have:-an unknown version}: left as they are"
+        ok "$(copy skills.already "${have:-?}")"; return 0
+    fi
+    tags="$(GIT_TERMINAL_PROMPT=0 git ls-remote --tags --refs "$SOS_SKILLS_REPO" 2>>"$SOS_LOG")" \
+        || abort network "$(copy skills.failed)" "$(copy fix.network)"
+    tag="$(printf '%s\n' "$tags" | awk -F/ '{ print $NF }' | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | sort -V | tail -1)"
+    [ -n "$tag" ] || abort unknown "$(copy skills.no_release)" "$(copy fix.retry)"
+    log "the skills' latest release: $tag"
+    GIT_TERMINAL_PROMPT=0 work "$(copy stage.skills.verb)" "$(copy stage.skills.detail)" \
+        git -c advice.detachedHead=false clone --depth 1 --branch "$tag" "$SOS_SKILLS_REPO" "$dir" \
+        || abort network "$(copy skills.failed)" "$(copy fix.network)"
+    run /bin/bash "$dir/scripts/check-skills.sh" \
+        || abort unknown "$(copy skills.check_failed)" "$(copy fix.retry)"
+    record_set skills_tag "$tag"
+    ok "$(copy stage.skills.done "$tag")"
 }
 
 # ── Part 2 · The decks ──────────────────────────────────────────────────────
@@ -482,10 +598,6 @@ set_author() { # DECK_DIR
 
 # ── Preparing a deck (the Claude Code adapter) ──────────────────────────────
 
-SOS_ADAPTER="$SOS_DIR/adapters/claude-code"
-SOS_IDENTITY_NAME="Sublingual OS"
-SOS_IDENTITY_EMAIL="noreply@wearesublingual.co"
-SOS_PLUGINS="document-skills@anthropic-agent-skills skill-creator@claude-plugins-official"
 
 # Anthropic's two plugins, installed for this deck (project scope). The
 # marketplace for document-skills is added once if missing.
@@ -537,7 +649,7 @@ install_commit() { # DECK_DIR NAME OPERATOR_CHANGES(yes/no)
     msg="sos: Sublingual OS $SOS_VERSION installed on $mac"
     run git -C "$dir" -c user.name="$SOS_IDENTITY_NAME" -c user.email="$SOS_IDENTITY_EMAIL" \
         -c commit.gpgsign=false commit --allow-empty -m "$msg" \
-        || abort unknown "$(copy deck.prepare_failed "$name")" "$(copy deck.settings_bad.fix)"
+        || abort unknown "$(copy deck.prepare_failed "$name")" "$(copy fix.retry)"
     if GIT_TERMINAL_PROMPT=0 run git -C "$dir" push; then
         ok "$(copy deck.committed "$name")"
     else
@@ -562,15 +674,15 @@ prepare_deck() { # DECK_DIR NAME
     # written just before, doesn't count).
     status="$(git -C "$dir" status --porcelain)"
     grep -vqE '^.. \.gitignore$' <<< "$status" && [ -n "$status" ] && changes=yes
-    WORK_STALL=180 work "$(copy deck.prepare.verb)" "$(copy deck.plugins.detail "$name")" install_plugins "$dir" \
-        || abort network "$(copy deck.prepare_failed "$name")" "$(copy tools.failed.fix)"
+    WORK_STALL=$SOS_STALL work "$(copy deck.prepare.verb)" "$(copy deck.plugins.detail "$name")" install_plugins "$dir" \
+        || abort network "$(copy deck.prepare_failed "$name")" "$(copy fix.network_log)"
     work "$(copy deck.prepare.verb)" "$(copy deck.prepare.detail "$name")" copy_deck_files "$dir" \
-        || abort permission "$(copy deck.prepare_failed "$name")" "$(copy deck.settings_bad.fix)"
+        || abort permission "$(copy deck.prepare_failed "$name")" "$(copy fix.retry)"
     # Our settings last and whole (installing a plugin writes into the file).
     mkdir -p "$dir/.claude"
     run "$SOS_ADAPTER/build-settings" "$name" "$dir/.claude/settings.json" \
-        || abort unknown "$(copy deck.prepare_failed "$name")" "$(copy deck.settings_bad.fix)"
-    settings_ok "$dir" || abort unknown "$(copy deck.settings_bad "$name")" "$(copy deck.settings_bad.fix)"
+        || abort unknown "$(copy deck.prepare_failed "$name")" "$(copy fix.retry)"
+    settings_ok "$dir" || abort unknown "$(copy deck.settings_bad "$name")" "$(copy fix.retry)"
     ok "$(copy deck.prepared "$name")"
     install_commit "$dir" "$name" "$changes"
 }
@@ -586,112 +698,14 @@ stage_decks() {
             ok "$(copy decks.already "$name")"
         else
             GIT_TERMINAL_PROMPT=0 arrive_while "$name" git clone "https://$SOS_FORGE_HOST/sublingual/$name.git" "$dir" \
-                || abort network "$(copy decks.clone_failed "$name")" "$(copy key.forge_down.fix)"
+                || abort network "$(copy decks.clone_failed "$name")" "$(copy fix.network)"
             ok "$(copy decks.ready "$name")"
         fi
-        write_gitignore "$dir" "$name" || abort permission "$(copy decks.gitignore_failed "$name")" "$(copy tools.not_answering.fix)"
+        write_gitignore "$dir" "$name" || abort permission "$(copy decks.gitignore_failed "$name")" "$(copy fix.retry)"
         set_author "$dir"
         [ -n "${SOS_ANSWERS:-}" ] && printf 'deck=%s\n' "$name" >> "$SOS_ANSWERS"
         prepare_deck "$dir" "$name"
     done
-}
-
-# ── Part 2 · The key ────────────────────────────────────────────────────────
-
-SOS_FORGE_HOST="forge.wearesublingual.co"
-
-# forge_api PATH: GET the forge's API with the key read from standard input
-# (never on a command line). Prints the body; returns curl's status. The
-# HTTP code goes to FORGE_CODE_FILE.
-forge_api() {
-    local key
-    IFS= read -r key
-    printf 'Authorization: token %s\n' "$key" \
-        | "${CURL[@]/-fsSL/-sSL}" -H @- -w '%{http_code}' -o "$SOS_TMP/forge-body.$$" \
-            "https://$SOS_FORGE_HOST/api/v1/$1" > "$SOS_TMP/forge-code.$$" 2>/dev/null
-    local rc=$?
-    cat "$SOS_TMP/forge-body.$$" 2>/dev/null; rm -f "$SOS_TMP/forge-body.$$"
-    return "$rc"
-}
-forge_code() { cat "$SOS_TMP/forge-code.$$" 2>/dev/null; rm -f "$SOS_TMP/forge-code.$$"; }
-
-# key_from_keychain: the saved key for the forge, if any (git's keychain helper).
-key_from_keychain() {
-    printf 'protocol=https\nhost=%s\n\n' "$SOS_FORGE_HOST" \
-        | GIT_TERMINAL_PROMPT=0 git credential fill 2>/dev/null | awk -F= '$1 == "password" { print substr($0, 10) }'
-}
-
-stage_key() {
-    local key body code login tries=0
-    # A rerun: a saved key the forge still accepts needs no question.
-    key="$(key_from_keychain)"
-    if [ -n "$key" ]; then
-        body="$(printf '%s\n' "$key" | forge_api user)"; code="$(forge_code)"
-        if [ "$code" = 200 ]; then
-            log "a saved key is accepted by the forge (account $(jq -r .login <<< "$body"))"
-            ok "$(copy key.already)"; return 0
-        fi
-        log "the saved key wasn't accepted (HTTP $code): asking for it"
-    fi
-    { : </dev/tty; } 2>/dev/null || abort permission "$(copy key.no_keyboard)" "$(copy key.no_keyboard.fix)"
-
-    while [ "$tries" -lt 3 ]; do
-        tries=$(( tries + 1 ))
-        # Typing stops showing before the prompt appears, so even an instant
-        # paste can't show; it shows again afterwards, whatever happens.
-        stty -echo < /dev/tty 2>/dev/null
-        printf '\n  %s ' "$(copy key.prompt)" > /dev/tty
-        cursor_show
-        IFS= read -r key < /dev/tty
-        stty echo < /dev/tty 2>/dev/null
-        cursor_hide
-        printf '\n' > /dev/tty
-        key="$(printf '%s' "$key" | tr -d '[:space:]')"
-        [ -n "$key" ] || continue
-        body="$(printf '%s\n' "$key" | forge_api user)"; code="$(forge_code)"
-        case "$code" in
-            200) break ;;
-            401|403) log "the key wasn't accepted (HTTP $code)"; warn "$(copy key.wrong)"; key="" ;;
-            *) abort network "$(copy key.forge_down)" "$(copy key.forge_down.fix)" ;;
-        esac
-    done
-    [ -n "$key" ] && [ "$code" = 200 ] || abort permission "$(copy key.gave_up)" "$(copy key.gave_up.fix)"
-
-    login="$(jq -r .login <<< "$body")"
-    printf 'protocol=https\nhost=%s\nusername=%s\npassword=%s\n\n' "$SOS_FORGE_HOST" "$login" "$key" \
-        | git credential approve 2>/dev/null
-    [ "$(key_from_keychain)" = "$key" ] || abort unknown "$(copy key.not_saved)" "$(copy key.not_saved.fix)"
-    record_set forge_account "$login"
-    log "the key is saved in the keychain for $SOS_FORGE_HOST (account $login)"
-    ok "$(copy stage.key.done)"
-}
-
-# ── Part 2 · The skills ─────────────────────────────────────────────────────
-
-SOS_SKILLS_REPO="https://$SOS_FORGE_HOST/sublingual/skills.git"
-
-# The skills, at their latest release tag (vN.N.N only: never a test tag),
-# fetched into ~/decks/.sos/skills/ (the source the decks copy from), then
-# checked with their own check-skills.sh. Already there: left as it is.
-stage_skills() {
-    local dir="$SOS_HOME/skills" tags tag have
-    if [ -d "$dir/.git" ]; then
-        have="$(git -C "$dir" describe --tags --exact-match 2>/dev/null)"
-        log "skills already at ${have:-an unknown version}: left as they are"
-        ok "$(copy skills.already "${have:-?}")"; return 0
-    fi
-    tags="$(GIT_TERMINAL_PROMPT=0 git ls-remote --tags --refs "$SOS_SKILLS_REPO" 2>>"$SOS_LOG")" \
-        || abort network "$(copy skills.failed)" "$(copy key.forge_down.fix)"
-    tag="$(printf '%s\n' "$tags" | awk -F/ '{ print $NF }' | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | sort -V | tail -1)"
-    [ -n "$tag" ] || abort unknown "$(copy skills.no_release)" "$(copy tools.not_answering.fix)"
-    log "the skills' latest release: $tag"
-    GIT_TERMINAL_PROMPT=0 work "$(copy stage.skills.verb)" "$(copy stage.skills.detail)" \
-        git -c advice.detachedHead=false clone --depth 1 --branch "$tag" "$SOS_SKILLS_REPO" "$dir" \
-        || abort network "$(copy skills.failed)" "$(copy key.forge_down.fix)"
-    run /bin/bash "$dir/scripts/check-skills.sh" \
-        || abort unknown "$(copy skills.check_failed)" "$(copy tools.not_answering.fix)"
-    record_set skills_tag "$tag"
-    ok "$(copy stage.skills.done "$tag")"
 }
 
 # ── The finish: a last look ─────────────────────────────────────────────────
@@ -703,9 +717,9 @@ stage_check() {
     local name dir here there
     tools_answer
     # shellcheck disable=SC2013  # deck names are single words ending in -deck
-    for name in $(awk -F= '$1 == "deck" { print $2 }' "${SOS_ANSWERS:-/dev/null}" 2>/dev/null); do
+    for name in $(answer deck); do
         dir="$HOME/decks/$name"
-        settings_ok "$dir" || abort unknown "$(copy deck.settings_bad "$name")" "$(copy deck.settings_bad.fix)"
+        settings_ok "$dir" || abort unknown "$(copy deck.settings_bad "$name")" "$(copy fix.retry)"
         here="$(git -C "$dir" rev-parse HEAD 2>/dev/null)"
         there="$(GIT_TERMINAL_PROMPT=0 git -C "$dir" ls-remote origin HEAD 2>/dev/null | awk '{ print $1 }')"
         if [ "$here" = "$there" ]; then log "$name: backed up ($here)"
@@ -764,8 +778,7 @@ run_all() {
         fi
         run_stage "$n" "$name" || return 1
         if [ "$name" = check ] && [ -z "$ONLY_STAGE" ]; then
-            splash_close "$(( SECONDS - SOS_STARTED ))" \
-                "$(awk -F= '$1 == "deck" { print $2; exit }' "${SOS_ANSWERS:-/dev/null}" 2>/dev/null)"
+            splash_close "$(( SECONDS - SOS_STARTED ))" "$(answer deck | head -1)"
         fi
         if [ "$DRY_RUN" = 1 ] && [ "$name" = "plan" ] && [ -z "$ONLY_STAGE" ]; then
             log "dry run: stopping after the plan"

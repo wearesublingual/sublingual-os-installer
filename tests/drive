@@ -24,7 +24,7 @@ expect {
     "Return to begin" { send "\r"; exp_continue }
     "password:"       { send "$password\r"; exp_continue }
     "yes or no"       { send "$phone\r"; exp_continue }
-    "Sublingual key"  { if {$wrong_first} { set wrong_first 0; send "not-a-real-key\r" } else { send "$key\r" }; exp_continue }
+    "nothing shows as you type" { if {$wrong_first} { set wrong_first 0; send "not-a-real-key\r" } else { send "$key\r" }; exp_continue }
     timeout           { puts "\ndrive: nothing happened for $timeout seconds"; exit 2 }
     eof
 }

@@ -16,8 +16,8 @@
 #   splash_hello, threshold, splash_close   the opening, the turn into Part 2
 #                           (Part 1 fading first), and the closing splash
 #   arrive_while NAME CMD…  the deck's name lighting up while it downloads
-# With WORK_STALL=SECONDS, work stops a command whose output hasn't moved for
-# that long and returns 124 (a stalled download).
+# With WORK_STALL=SECONDS (and WORK_STALL_KB, WORK_WATCH), work stops a command
+# that makes too little progress for that long and returns 124: a stall.
 
 # ── Words ───────────────────────────────────────────────────────────────────
 
@@ -219,7 +219,7 @@ kill_tree() {
 
 # ask PROMPT: the answer in ASK_ANSWER. Returns 1 if no one can answer
 # (no keyboard: the installer was run with nobody at it).
-# shellcheck disable=SC2034  # ASK_ANSWER is read by the stages that ask (Phases 4 and 5)
+# shellcheck disable=SC2034  # ASK_ANSWER is read by the caller (ask_phone)
 ask() {
     ASK_ANSWER=""
     { : </dev/tty; } 2>/dev/null || return 1

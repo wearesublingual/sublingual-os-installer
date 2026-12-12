@@ -1,0 +1,79 @@
+#!/bin/bash
+# The installer's quick checks: on this Mac, in seconds, no bench needed.
+# Run before every commit:   tests/check
+#
+#   1. shellcheck on every shell file in the repository
+#   2. copy.txt against the code, both ways (no unused words, none missing)
+#   3. the guard's cases (blocked and allowed)
+#   4. the stall rule, scaled down (a trickle is caught, a steady flow isn't)
+#   5. a dry run changes nothing
+#   6. the preflight's stops (old macOS, managed, too little space) and a pass
+#
+# Everything runs in a throwaway folder; nothing on this Mac changes.
+# Full installs are tested on the bench (tests/bench, tests/drive).
+
+set -u
+set -o pipefail
+
+REPO="$(cd "$(dirname "$0")/.." && pwd)"
+cd "$REPO" || exit 1
+T="$(mktemp -d "${TMPDIR:-/tmp}/sos-check.XXXXXX")"
+trap 'rm -rf "$T"' EXIT
+pass=0; fail=0
+check() { # NAME RESULT(0 = pass)
+    if [ "$2" = 0 ]; then pass=$((pass + 1)); else fail=$((fail + 1)); printf '  ✗ %s\n' "$1"; fi
+}
+# The installer in a throwaway home, loaded without running (it's loadable).
+sos_in() { HOME="$T/home" SOS_HOME="$T/home/decks/.sos" /bin/bash -c "source ./sos; mkdir -p \"\$SOS_HOME\"; $1" </dev/null; }
+
+echo "1. shellcheck"
+# (A function, not inline: bash 3.2 can't read a case statement inside $( ).)
+is_shell() { case "$(head -1 "$1" 2>/dev/null)" in '#!/bin/bash'*|'# shellcheck shell=bash'*) return 0 ;; esac; return 1; }
+files="$(git ls-files | while read -r f; do is_shell "$f" && echo "$f"; done)"
+# shellcheck disable=SC2086  # the list of files
+shellcheck -x $files >/dev/null; check "shellcheck: run 'shellcheck -x $files'" $?
+
+echo "2. the words"
+# shellcheck disable=SC2013  # keys are single words
+for k in $(grep -oE '^[a-z0-9_.]+' copy.txt | grep -v '^brand$' | sort -u); do
+    case "$k" in
+        stage.*.title) n="${k#stage.}"; n="${n%%.*}"; grep -q "stage_$n()" sos; check "unused: $k" $? ;;
+        *) grep -qF "copy $k" sos lib/screen || grep -qE "stage\.[\$a-z]+\.${k##*.}" sos; check "unused: $k" $? ;;
+    esac
+done
+for k in $(grep -vhE '^[[:space:]]*#' sos lib/screen | grep -oE 'copy [a-z0-9_.]+[^a-z0-9_. ]' | awk '{print $2}' | tr -d '")' | sort -u); do
+    grep -q "^$k=" copy.txt; check "missing from copy.txt: $k" $?
+done
+
+echo "3. the guard"
+g="adapters/claude-code/deck/.claude/hooks/guard.sh"
+guard() { # EXPECT COMMAND
+    jq -n --arg c "$2" '{tool_name:"Bash",tool_input:{command:$c},cwd:"/tmp"}' | /bin/bash "$g" >/dev/null 2>&1
+    case "$?:$1" in 2:block|0:allow) check "guard: $2" 0 ;; *) check "guard ($1 expected): $2" 1 ;; esac
+}
+for c in "rm notes.md" "git push --force" "git push origin main -f" "git commit --amend" "git reset --hard" "git pull" \
+         "git clean -fd" "git branch -D old" "git add -f photo.png" "git add --force x.pdf" "git add -fA" "git stage -f x" \
+         "git -C ~/decks/x add -f a.jpg" "cd deck && git add -f x.mp3" "cat ~/.ssh/id_ed25519" "cat .env"; do guard block "$c"; done
+for c in "git status" "git add notes.md" "git add -A" "git add ." "git add --refresh" "trash notes.md" \
+         'git commit -m "force add -f was refused"' "git push"; do guard allow "$c"; done
+
+echo "4. the stall rule"
+mkdir -p "$T/w"
+sos_in "WORK_STALL=2 WORK_STALL_KB=100 WORK_WATCH=$T/w work t trickle bash -c 'for i in 1 2 3 4 5 6 7 8; do head -c 5000 /dev/urandom >> $T/w/a; sleep 1; done'" >/dev/null
+rc=$?; check "a trickle under the floor is a stall" "$(( rc == 124 ? 0 : 1 ))"
+sos_in "WORK_STALL=2 WORK_STALL_KB=100 WORK_WATCH=$T/w work t steady bash -c 'for i in 1 2 3 4; do head -c 200000 /dev/urandom >> $T/w/b; sleep 1; done'" >/dev/null
+check "a steady flow is left alone" $?
+
+echo "5. a dry run"
+HOME="$T/dry" SOS_HOME="$T/dry/decks/.sos" /bin/bash sos install --dry-run >/dev/null 2>&1 </dev/null
+if [ -e "$T/dry" ]; then rc=1; else rc=0; fi; check "a dry run creates nothing" "$rc"
+
+echo "6. the preflight"
+pf() { HOME="$T/home" SOS_HOME="$T/home/decks/.sos" "$@" /bin/bash sos install --stage preflight 2>&1 </dev/null; }
+grep -q "This Mac is ready" <<< "$(pf env)"; check "this Mac passes" $?
+grep -q "needs macOS 14" <<< "$(pf env SOS_TEST_MACOS=13.6)"; check "old macOS stops" $?
+grep -q "managed by an organisation" <<< "$(pf env SOS_TEST_ENROLLMENT="MDM enrollment: Yes")"; check "a managed Mac stops" $?
+grep -q "The install needs about" <<< "$(pf env SOS_MIN_FREE_GB=99999)"; check "too little space stops" $?
+
+echo
+if [ "$fail" = 0 ]; then echo "✓ all $pass checks pass"; else echo "✗ $fail of $((pass + fail)) checks failed"; exit 1; fi

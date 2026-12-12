@@ -62,7 +62,6 @@ homebrew.wrong_password.fix=Run this again, and type the password you use to log
 homebrew.no_keyboard=The Mac password is needed, and no one is here to type it.
 homebrew.no_keyboard.fix=Run the installer in Terminal, where you can type.
 homebrew.failed=Homebrew didn't finish installing.
-homebrew.failed.fix=Check the internet connection, then run this again. The log has the details.
 
 stage.tools.title=Your tools
 stage.tools.verb=gathering
@@ -75,19 +74,13 @@ tools.failed=Some tools didn't finish installing.
 tools.stalled_retry=A download was crawling; starting it again.
 tools.stalled=Downloads kept stalling.
 tools.stalled.fix=Check the internet connection, then run this again. Everything already downloaded is kept.
-tools.failed.fix=Check the internet connection, then run this again. The log has the details.
 tools.model_bad=The speech model didn't download correctly.
-tools.model_bad.fix=Check the internet connection, then run this again.
 tools.not_answering={1} didn't answer after installing.
-tools.not_answering.fix=Run this again. If it happens twice, send us the log.
 
 stage.folders.title=Folders
 stage.folders.done=Your decks folder is ready
 
 stage.adapter.title=Your phone
-stage.adapter.verb=listening
-stage.adapter.detail=phone access
-stage.adapter.done=Phone access set
 adapter.question=Would you like to reach your Sublingual OS sessions from your phone, tablet or another computer? (For remote sessions to work, this Mac must stay on and awake.)
 adapter.question.note=This covers every Claude Code session on this Mac, and you can turn it off later.
 adapter.answer=Type yes or no, then Return:
@@ -105,8 +98,6 @@ app.already=The Claude desktop app is already here
 app.failed=The Claude desktop app didn't finish installing.
 
 stage.key.title=Your key
-stage.key.verb=listening
-stage.key.detail=checking it with the forge
 stage.key.done=Your key is saved in this Mac's keychain
 key.prompt=Your Sublingual key (nothing shows as you type):
 key.wrong=That key wasn't recognised. Check it and try again.
@@ -116,9 +107,7 @@ key.gave_up.fix=Check the key you were given and copy it exactly, then run this 
 key.no_keyboard=Your Sublingual key is needed, and no one is here to type it.
 key.no_keyboard.fix=Run the installer in Terminal, where you can type.
 key.forge_down=The Sublingual server couldn't be reached.
-key.forge_down.fix=Check the internet connection, then run this again.
 key.not_saved=Your key couldn't be saved in this Mac's keychain.
-key.not_saved.fix=Run this again. If it happens twice, send us the log.
 
 stage.skills.title=Your skills
 stage.skills.verb=weaving
@@ -130,9 +119,6 @@ skills.failed=The skills didn't download.
 skills.check_failed=The skills didn't pass their check.
 
 stage.decks.title=Your deck
-stage.decks.verb=composing
-stage.decks.detail=settings, skills, voice
-stage.decks.done=Your deck is ready
 decks.ready={1} is ready
 decks.already={1} is already here
 decks.none=Your key doesn't reach a deck yet.
@@ -145,7 +131,6 @@ deck.plugins.detail={1} · Anthropic's document skills
 deck.prepared={1}: Sublingual OS is set up inside it
 deck.prepare_failed={1} couldn't be set up.
 deck.settings_bad={1}'s settings didn't pass Claude Code's own check.
-deck.settings_bad.fix=Run this again. If it happens twice, send us the log.
 deck.committed={1}: saved and backed up to the Sublingual server
 deck.commit_skipped={1} has changes of your own, so nothing was saved for you. Save your session as usual; the install is still complete.
 deck.not_pushed={1}: saved on this Mac, not yet backed up to the server (it will be at your next end session)
@@ -163,6 +148,11 @@ stop.interrupted=Stopped.
 stop.not_root=Please run this as yourself, not as root (no sudo in front).
 stop.cannot_create=Could not create {1}.
 dry_run.done=Dry run: nothing was changed. The log: {1}
+
+# ── The fixes, shared by the stops above ───────────────────────────────────
+fix.network=Check the internet connection, then run this again.
+fix.network_log=Check the internet connection, then run this again. The log has the details.
+fix.retry=Run this again. If it happens twice, send us the log.
 
 # ── Options (for whoever runs it by hand) ────────────────────────────────────
 option.unknown=Unknown option: {1}
