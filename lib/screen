@@ -1,0 +1,323 @@
+# shellcheck shell=bash
+# Sublingual OS Installer: the screen. Sourced by sos.
+#
+# Every word comes from copy.txt (copy KEY). Colour only reinforces words, and
+# switches off with no terminal, NO_COLOR, TERM=dumb or --no-color. Motion
+# needs a terminal: piped to a file, the screen is plain lines.
+#
+#   step N TOTAL TITLE      [3/11] Homebrew
+#   part TEXT               a part's header, in the brand gradient
+#   work VERB DETAIL CMD…   runs CMD (output to the log) under the moving line:
+#                           an indicator, "sublingual-os is VERB · DETAIL", and
+#                           a brand line beneath, each shown once per install
+#   ok / warn TEXT          a finished line: ✓ or !
+#   stop CAUSE [FIX]        ✗, the cause, the fix, "run it again", the log
+#   ask PROMPT              one question, read from the keyboard (/dev/tty)
+
+# ── Words ───────────────────────────────────────────────────────────────────
+
+# copy KEY [ARG…]: the line for KEY from copy.txt, with {1}, {2}… filled in.
+copy() {
+    local key="$1" text i=1 a pat
+    shift
+    text="$(awk -v k="$key" 'index($0, k "=") == 1 { print substr($0, length(k) + 2); exit }' "$SOS_COPY")"
+    if [ -z "$text" ]; then
+        log "missing copy: $key"
+        text="[$key]"
+    fi
+    for a in "$@"; do
+        pat="{$i}"
+        text="${text//"$pat"/$a}"
+        i=$((i + 1))
+    done
+    printf '%s' "$text"
+}
+
+# The brand lines, shown once each across the whole install. Stages run in
+# subshells, so the count of lines used lives in a scratch file ($SOS_BRAND).
+brand_next() {
+    local used total
+    [ -n "${SOS_BRAND:-}" ] && [ -f "$SOS_BRAND" ] || return 0
+    used="$(cat "$SOS_BRAND")"
+    total="$(grep -c '^brand=' "$SOS_COPY")"
+    [ "$used" -lt "$total" ] || return 0
+    printf '%s\n' "$((used + 1))" > "$SOS_BRAND"
+    awk -v n="$((used + 1))" 'index($0, "brand=") == 1 { c++; if (c == n) { print substr($0, 7); exit } }' "$SOS_COPY"
+}
+
+# ── Colour and motion ───────────────────────────────────────────────────────
+
+screen_init() {
+    SCREEN_MOTION=0; SCREEN_COLOUR=0; TRUE_COLOUR=0
+    if [ -t 1 ] && [ "${TERM:-dumb}" != dumb ]; then SCREEN_MOTION=1; SCREEN_COLOUR=1; fi
+    [ -n "${NO_COLOR:-}" ] && SCREEN_COLOUR=0
+    case "${COLORTERM:-}" in truecolor|24bit) TRUE_COLOUR=1 ;; esac
+    if [ "$SCREEN_COLOUR" = 1 ]; then
+        RESET=$'\033[0m'; DIM=$'\033[2m'; BOLD=$'\033[1m'
+        GREEN="$(colour 166 227 161 151)"; YELLOW="$(colour 249 226 175 229)"
+        RED="$(colour 243 139 168 211)";   LAV="$(colour 180 190 254 147)"
+    else
+        RESET=""; DIM=""; BOLD=""; GREEN=""; YELLOW=""; RED=""; LAV=""
+    fi
+}
+
+colour() { # r g b fallback-256 (nothing when colour is off)
+    [ "${SCREEN_COLOUR:-0}" = 1 ] || return 0
+    if [ "$TRUE_COLOUR" = 1 ]; then printf '\033[38;2;%s;%s;%sm' "$1" "$2" "$3"
+    else printf '\033[38;5;%sm' "$4"; fi
+}
+
+# The brand gradient: mauve, lavender, blue, sky, teal.
+SR=(203 180 137 137 148); SG=(166 190 180 220 226); SB=(247 254 250 235 213)
+S256=(183 147 111 117 116)
+
+grad() { # POSITION TOTAL: the gradient's colour at that point
+    local i="$1" n="$2" t k f
+    [ "$n" -le 1 ] && n=2
+    t=$(( i * 400 / (n - 1) )); k=$(( t / 100 )); f=$(( t % 100 ))
+    if [ "$k" -ge 4 ]; then k=3; f=100; fi
+    colour $(( SR[k] + (SR[k+1] - SR[k]) * f / 100 )) \
+           $(( SG[k] + (SG[k+1] - SG[k]) * f / 100 )) \
+           $(( SB[k] + (SB[k+1] - SB[k]) * f / 100 )) \
+           "${S256[$(( (t + 50) / 100 ))]}"
+}
+stop_colour() { colour "${SR[$1]}" "${SG[$1]}" "${SB[$1]}" "${S256[$1]}"; }
+
+gradtext() { # TEXT: one gradient colour per character
+    local s="$1" i n=${#1}
+    for (( i = 0; i < n; i++ )); do printf '%s%s' "$(grad "$i" "$n")" "${s:i:1}"; done
+    printf '%s' "$RESET"
+}
+
+# ── The lines ───────────────────────────────────────────────────────────────
+
+# While SOS_SCREEN names a file, finished lines are kept there as plain text,
+# so Part 1 can fade away at the threshold (stages run in subshells).
+keep() { [ -n "${SOS_SCREEN:-}" ] && printf '%s\n' "$1" >> "$SOS_SCREEN"; return 0; }
+
+step() { printf '\n%s[%s/%s]%s %s%s%s\n' "$DIM" "$1" "$2" "$RESET" "$BOLD" "$3" "$RESET"; keep ""; keep "[$1/$2] $3"; }
+part() { printf '\n  '; gradtext "$1"; printf '\n'; keep ""; keep "  $1"; }
+ok()   { printf '  %s✓%s %s\n' "$GREEN" "$RESET" "$1"; keep "  ✓ $1"; }
+warn() { printf '  %s!%s %s\n' "$YELLOW" "$RESET" "$1"; keep "  ! $1"; }
+
+stop() { # CAUSE [FIX]
+    printf '  %s✗%s %s\n' "$RED" "$RESET" "$1"
+    [ -n "${2:-}" ] && printf '    %s\n' "$2"
+    printf '\n  %s\n  %s\n' "$(copy stop.rerun)" "$(copy stop.log "$SOS_LOG")"
+    if [ -s "$SOS_LOG" ]; then
+        printf '\n  %s%s%s\n' "$DIM" "$(copy stop.log_tail)" "$RESET"
+        tail -n 5 "$SOS_LOG" | while IFS= read -r line; do printf '  %s%s%s\n' "$DIM" "$line" "$RESET"; done
+    fi
+}
+
+# ── The moving line ─────────────────────────────────────────────────────────
+
+RING=(◌ ○ ◎ ◉ ● ◉ ◎ ○)
+BRAILLE=(⠋ ⠙ ⠹ ⠸ ⠼ ⠴ ⠦ ⠧ ⠇ ⠏)
+DRIFT=(0 1 2 3 4 3 2 1)           # the colour drifts through the gradient and back
+WORK_KIND="${WORK_KIND:-ring}"    # set per stage by sos: ring, dot or braille
+BRAND_EVERY=100                   # frames (about ten seconds) before the next brand line
+
+indicator() { # FRAME: this frame of the current indicator
+    local f="$1" p i out
+    case "$WORK_KIND" in
+        braille) printf '%s' "${BRAILLE[$(( f % 10 ))]}" ;;
+        dot)
+            p=$(( (f / 2) % 6 )); out="◌"
+            for (( i = 0; i < 6; i++ )); do
+                if [ "$i" = "$p" ]; then out="${out}●"; else out="${out}─"; fi
+            done
+            printf '%s' "$out" ;;
+        *) printf '%s' "${RING[$(( (f / 2) % 8 ))]}" ;;
+    esac
+}
+
+# work VERB DETAIL CMD…: run CMD with its output in the log, under the moving
+# line. Returns CMD's status. In a dry run, logs it and runs nothing.
+work() {
+    local verb="$1" detail="$2" lead line cols pid status f=0 next=0 show=""
+    shift 2
+    lead="$(copy work.lead "$verb")"
+    log "work: $lead · $detail"
+    log "run: $*"
+    if [ "$DRY_RUN" = 1 ]; then log "  (dry run: not run)"; return 0; fi
+
+    if [ "$SCREEN_MOTION" != 1 ]; then
+        printf '  … %s · %s\n' "$lead" "$detail"
+        "$@" >> "$SOS_LOG" 2>&1 </dev/null
+        return $?
+    fi
+
+    # Keep the line inside the window, so \r can redraw it in place.
+    cols="$(tput cols 2>/dev/null || echo 80)"
+    line="$lead · $detail"
+    [ "${#line}" -gt $(( cols - 12 )) ] && line="${line:0:$(( cols - 13 ))}…"
+
+    "$@" >> "$SOS_LOG" 2>&1 </dev/null &
+    pid=$!
+    # A command started in the background ignores Ctrl-C: stop it ourselves.
+    trap 'kill "$pid" 2>/dev/null; printf "\033[1B\r\033[K\033[1A\r\033[K\033[?25h"; exit 130' INT TERM
+    printf '\033[?25l\n\033[1A'      # hide the cursor; keep a line free below
+    while kill -0 "$pid" 2>/dev/null; do
+        if [ "$f" -ge "$next" ]; then
+            show="$(brand_next)"
+            next=$(( f + BRAND_EVERY ))
+        fi
+        printf '\r\033[K  %s%s%s  %s%s%s' "$(stop_colour "${DRIFT[$(( (f / 3) % 8 ))]}")" \
+            "$(indicator "$f")" "$RESET" "$LAV" "$line" "$RESET"
+        [ -n "$show" ] && printf '\033[1B\r\033[K     %s%s%s\033[1A' "$DIM" "$show" "$RESET"
+        sleep 0.1
+        f=$(( f + 1 ))
+    done
+    wait "$pid"; status=$?
+    trap - INT TERM
+    printf '\033[1B\r\033[K\033[1A\r\033[K\033[?25h'
+    return "$status"
+}
+
+# ── One question ────────────────────────────────────────────────────────────
+
+# ask PROMPT: the answer in ASK_ANSWER. Returns 1 if no one can answer
+# (no keyboard: the installer was run with nobody at it).
+# shellcheck disable=SC2034  # ASK_ANSWER is read by the stages that ask (Phases 4 and 5)
+ask() {
+    ASK_ANSWER=""
+    { : </dev/tty; } 2>/dev/null || return 1
+    printf '\n  %s ' "$1" > /dev/tty
+    IFS= read -r ASK_ANSWER < /dev/tty
+}
+
+# ── The splashes and the transitions (text as art: our own marks and words) ─
+
+pause() { [ "$SCREEN_MOTION" = 1 ] && sleep "$1"; return 0; }
+cursor_show() { [ "${SCREEN_MOTION:-0}" = 1 ] && printf '\033[?25h'; return 0; }
+cursor_hide() { [ "${SCREEN_MOTION:-0}" = 1 ] && printf '\033[?25l'; return 0; }
+
+typed() { # TEXT DELAY: typed out, dim
+    local s="$1" i
+    printf '%s' "$DIM"
+    for (( i = 0; i < ${#s}; i++ )); do printf '%s' "${s:i:1}"; pause "$2"; done
+    printf '%s' "$RESET"
+}
+
+rule() { # GLYPH COUNT: drawn left to right in the gradient
+    local i
+    for (( i = 0; i < $2; i++ )); do printf '%s%s' "$(grad "$i" "$2")" "$1"; pause 0.012; done
+    printf '%s' "$RESET"
+}
+
+breathe() { # CYCLES: the ring alone, breathing in place
+    local f
+    [ "$SCREEN_MOTION" = 1 ] || return 0
+    for (( f = 0; f < $1 * 8; f++ )); do
+        printf '\r    %s%s%s' "$(stop_colour "${DRIFT[$(( f % 8 ))]}")" "${RING[$(( f % 8 ))]}" "$RESET"
+        sleep 0.09
+    done
+    printf '\r\033[K'
+}
+
+# The wordmark tunes in: each letter flickers through the name's own letters,
+# dim, then settles in the gradient. No random characters, no flashing.
+tune_in() {
+    local s="$1" n=${#1} i k c pool="sublingualos"
+    for (( i = 0; i < n; i++ )); do
+        c="${s:i:1}"
+        if [ "$SCREEN_MOTION" = 1 ] && [ "$c" != " " ]; then
+            for (( k = 0; k < 3; k++ )); do
+                printf '%s%s%s\b' "$DIM" "${pool:$(( (i * 7 + k * 5) % 12 )):1}" "$RESET"
+                sleep 0.02
+            done
+        fi
+        printf '%s%s%s' "$(grad "$i" "$n")" "$c" "$RESET"
+    done
+}
+
+wait_return() { # PROMPT: one Return, from the keyboard; skipped with no one there
+    { : </dev/tty; } 2>/dev/null || return 0
+    printf '\n    %s%s%s' "$DIM" "$1" "$RESET" > /dev/tty
+    cursor_show; read -r _ < /dev/tty; cursor_hide
+}
+
+splash_hello() {
+    [ "$SCREEN_MOTION" = 1 ] && clear
+    printf '\n\n\n    '; rule '═' 37; printf '\n\n\n        '
+    tune_in "$(copy splash.wordmark)"; printf '\n\n        '
+    typed "$(copy splash.tagline)" 0.02; printf '\n\n\n'
+    breathe 2
+    printf '    '; rule '─' 28; printf ' %sv%s%s %s─%s\n\n\n' "$DIM" "$SOS_VERSION" "$RESET" "$DIM" "$RESET"
+    pause 0.6
+    printf '    %s\n' "$(copy splash.ready)"
+    wait_return "$(copy splash.return)"
+    cursor_show
+    [ "$SCREEN_MOTION" = 1 ] && clear
+    return 0
+}
+
+# Part 1 leaves: its lines dim together, then clear from the bottom up; the
+# place stays. If Part 1 ran taller than the window, it simply clears.
+fade_out() {
+    local n rows i line
+    [ "$SCREEN_MOTION" = 1 ] && [ -n "${SOS_SCREEN:-}" ] && [ -s "$SOS_SCREEN" ] || return 0
+    n="$(wc -l < "$SOS_SCREEN" | tr -d ' ')"
+    rows="$(tput lines 2>/dev/null || echo 24)"
+    if [ "$n" -ge "$rows" ]; then clear; return 0; fi
+    printf '\033[H'
+    while IFS= read -r line; do printf '\033[K%s%s%s\n' "$DIM" "$line" "$RESET"; done < "$SOS_SCREEN"
+    sleep 0.6
+    for (( i = n; i >= 1; i-- )); do printf '\033[%d;1H\033[K' "$i"; sleep 0.06; done
+    sleep 0.4
+    : > "$SOS_SCREEN"
+}
+
+threshold() {
+    fade_out
+    [ "$SCREEN_MOTION" = 1 ] && clear
+    printf '\n\n\n    %s%s%s\n    ' "$DIM" "$(copy threshold.label)" "$RESET"
+    rule '═' 36; printf '%s◇%s\n\n    ' "$(stop_colour 4)" "$RESET"
+    pause 0.3
+    printf '%s' "$(copy threshold.installed)"; pause 1.0
+    printf '\n    '; typed "$(copy threshold.now)" 0.04; printf '\n\n'
+    breathe 2
+    printf '    '; rule '─' 24; printf ' '; gradtext "$(copy threshold.mark)"; printf ' %s─%s\n' "$DIM" "$RESET"
+    pause 1.8
+    [ "$SCREEN_MOTION" = 1 ] && clear
+    return 0
+}
+
+# The deck arrives as its own name: dim letters light up one at a time.
+# (From slice 5.3 the lighting follows the real download.)
+arrive() { # NAME SECONDS
+    local s="$1" n=${#1} k j
+    if [ "$SCREEN_MOTION" != 1 ]; then printf '  … %s\n' "$s"; return 0; fi
+    for (( k = 0; k <= n; k++ )); do
+        printf '\r\033[K  %s%s%s  ' "$(stop_colour "${DRIFT[$(( k % 8 ))]}")" "${RING[$(( k % 8 ))]}" "$RESET"
+        for (( j = 0; j < n; j++ )); do
+            if [ "$j" -lt "$k" ]; then printf '%s%s ' "$(grad "$j" "$n")" "${s:j:1}"
+            else printf '%s%s ' "$DIM" "${s:j:1}"; fi
+            printf '%s' "$RESET"
+        done
+        sleep "$(awk -v t="$2" -v n="$n" 'BEGIN { printf "%.2f", t / (n + 1) }')"
+    done
+    printf '\r\033[K'
+}
+
+# The closing splash mirrors the hello: the rule, the wordmark, the ring, then
+# how long it took, the deck by name, and one Return to open it (wired in 6.3).
+splash_close() { # SECONDS_TAKEN DECK
+    local took
+    if [ "$1" -le 1 ]; then took="$(copy close.one_second)"
+    elif [ "$1" -lt 60 ]; then took="$(copy close.seconds "$1")"
+    elif [ "$1" -lt 120 ]; then took="$(copy close.one_minute)"
+    else took="$(copy close.minutes "$(( $1 / 60 ))")"; fi
+    pause 1.0
+    [ "$SCREEN_MOTION" = 1 ] && clear
+    printf '\n\n\n    '; rule '═' 37; printf '\n\n\n        '
+    gradtext "$(copy splash.wordmark)"; printf '\n\n'
+    breathe 2
+    printf '        %s\n' "$(copy close.installed "$took")"
+    printf '        %s%s%s\n\n\n' "$BOLD" "$(copy close.deck "$2")" "$RESET"
+    printf '    '; rule '─' 28; printf ' %sv%s%s %s─%s\n' "$DIM" "$SOS_VERSION" "$RESET" "$DIM" "$RESET"
+    wait_return "$(copy close.return)"
+    cursor_show; printf '\n\n'
+    return 0
+}
