@@ -1,7 +1,7 @@
 #!/usr/bin/expect -f
 # Drives the installer through a real terminal, answering like a person:
 # Return at the plan, the phone question (DRIVE_PHONE, default yes), the bench
-# Mac's password, Return at the closing splash.
+# Mac's password.
 # Gives up (exit 2) if nothing happens for TIMEOUT seconds.
 #
 #   tests/drive [ARGS…]      run inside a bench Mac: tests/drive install
@@ -25,7 +25,6 @@ expect {
     "password:"       { send "$password\r"; exp_continue }
     "yes or no"       { send "$phone\r"; exp_continue }
     "Sublingual key"  { if {$wrong_first} { set wrong_first 0; send "not-a-real-key\r" } else { send "$key\r" }; exp_continue }
-    "open it"         { send "\r"; exp_continue }
     timeout           { puts "\ndrive: nothing happened for $timeout seconds"; exit 2 }
     eof
 }

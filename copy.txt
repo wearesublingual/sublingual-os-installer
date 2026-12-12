@@ -18,7 +18,7 @@ threshold.now=Now, your thinking system.
 threshold.mark=sublingual os
 close.installed=Sublingual OS was installed in {1}.
 close.deck=Your deck: {1}
-close.return=Press Return to open it.
+close.complete=Installation complete. Open Claude Code to continue.
 close.minutes={1} minutes
 close.one_minute=1 minute
 close.seconds={1} seconds
@@ -151,9 +151,8 @@ deck.commit_skipped={1} has changes of your own, so nothing was saved for you. S
 deck.not_pushed={1}: saved on this Mac, not yet backed up to the server (it will be at your next end session)
 
 stage.check.title=A last look
-stage.check.verb=holding the thread
-stage.check.detail=everything answers
 stage.check.done=All good
+check.not_backed_up={1} isn't backed up to the server yet: it will be at your next end session.
 
 # ── When something stops ─────────────────────────────────────────────────────
 stop.unknown=the step stopped without saying why

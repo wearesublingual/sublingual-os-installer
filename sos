@@ -24,7 +24,6 @@ SOS_VERSION="0.1.0-dev"
 SOS_HOME="${SOS_HOME:-$HOME/decks/.sos}"   # tests point this at a throwaway folder
 SOS_LOG="$SOS_HOME/install.log"
 SOS_TMP="${TMPDIR:-/tmp}"; SOS_TMP="${SOS_TMP%/}"   # the Mac's own temporary folder
-SOS_STUB_DELAY="${SOS_STUB_DELAY:-0.3}"    # placeholders take a moment, so Ctrl-C can be tested
 SOS_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 SOS_COPY="$SOS_DIR/copy.txt"                # every word the installer shows
 SOS_BRAND=""                               # scratch file: brand lines used so far
@@ -420,12 +419,19 @@ stage_tools() {
     fi
 
     # 5. Every tool answers.
+    tools_answer
+    ok "$(copy stage.tools.done)"
+}
+
+# tools_answer: every tool the decks use is there (stops with the first missing).
+tools_answer() {
+    local name
     for name in git jq uv pandoc pdftotext pdftoppm tesseract ffmpeg whisper-cli claude markitdown; do
         command -v "$name" >/dev/null 2>&1 \
             || abort unknown "$(copy tools.not_answering "$name")" "$(copy tools.not_answering.fix)"
     done
+    model_ok || abort network "$(copy tools.model_bad)" "$(copy tools.model_bad.fix)"
     log "every tool answers: $(claude --version 2>/dev/null) · $(whisper-cli --version 2>&1 | head -1)"
-    ok "$(copy stage.tools.done)"
 }
 
 # The folders: created only if missing; never touched if they're there.
@@ -436,16 +442,6 @@ stage_folders() {
             || abort permission "$(copy stop.cannot_create "$d")"
     done
     ok "$(copy stage.folders.done)"
-}
-
-# ── Not built yet: placeholders (Phases 4 to 6) ─────────────────────────────
-
-# placeholder NAME NOTE: the stage's moving line and its done line; the note
-# (what the real stage will do) goes to the log.
-placeholder() {
-    log "placeholder: $2"
-    work "$(copy "stage.$1.verb")" "$(copy "stage.$1.detail")" sleep "$SOS_STUB_DELAY" || return 1
-    ok "$(copy "stage.$1.done")"
 }
 
 # ── Part 2 · The decks ──────────────────────────────────────────────────────
@@ -545,8 +541,19 @@ install_commit() { # DECK_DIR NAME OPERATOR_CHANGES(yes/no)
     fi
 }
 
+# settings_ok DECK_DIR: Claude Code's own check (no sign-in, no model) finds
+# nothing wrong with the deck's settings. A broken file would silently switch
+# off the sandbox, the guard and every rule.
+settings_ok() {
+    local doctor invalid
+    doctor="$(cd "$1" && claude doctor </dev/null 2>&1)"
+    printf '%s\n' "$doctor" >> "$SOS_LOG"
+    invalid="$(grep -A3 'Invalid settings' <<< "$doctor")"
+    ! grep -qF "$1/.claude/settings.json" <<< "$invalid"
+}
+
 prepare_deck() { # DECK_DIR NAME
-    local dir="$1" name="$2" changes=no doctor status
+    local dir="$1" name="$2" changes=no status
     # The operator's own changes, before we touch anything (ours: .gitignore,
     # written just before, doesn't count).
     status="$(git -C "$dir" status --porcelain)"
@@ -559,15 +566,7 @@ prepare_deck() { # DECK_DIR NAME
     mkdir -p "$dir/.claude"
     run "$SOS_ADAPTER/build-settings" "$name" "$dir/.claude/settings.json" \
         || abort unknown "$(copy deck.prepare_failed "$name")" "$(copy deck.settings_bad.fix)"
-    # Claude Code's own check (no sign-in, no model): a broken file would
-    # silently switch off the sandbox, the guard and every rule.
-    doctor="$(cd "$dir" && claude doctor </dev/null 2>&1)"
-    printf '%s\n' "$doctor" >> "$SOS_LOG"
-    local invalid
-    invalid="$(grep -A3 'Invalid settings' <<< "$doctor")"
-    if grep -qF "$dir/.claude/settings.json" <<< "$invalid"; then
-        abort unknown "$(copy deck.settings_bad "$name")" "$(copy deck.settings_bad.fix)"
-    fi
+    settings_ok "$dir" || abort unknown "$(copy deck.settings_bad "$name")" "$(copy deck.settings_bad.fix)"
     ok "$(copy deck.prepared "$name")"
     install_commit "$dir" "$name" "$changes"
 }
@@ -592,7 +591,6 @@ stage_decks() {
         prepare_deck "$dir" "$name"
     done
 }
-stage_check()     { placeholder check "check everything; write the record; the payoff and the handoff"; }
 
 # ── Part 2 · The key ────────────────────────────────────────────────────────
 
@@ -690,6 +688,27 @@ stage_skills() {
         || abort unknown "$(copy skills.check_failed)" "$(copy tools.not_answering.fix)"
     record_set skills_tag "$tag"
     ok "$(copy stage.skills.done "$tag")"
+}
+
+# ── The finish: a last look ─────────────────────────────────────────────────
+
+# Everything the operator's first session depends on, checked once more: the
+# tools, each deck's settings (Claude Code's own check), each deck backed up
+# to the forge. Then the record's third fact: this installer's version.
+stage_check() {
+    local name dir here there
+    tools_answer
+    # shellcheck disable=SC2013  # deck names are single words ending in -deck
+    for name in $(awk -F= '$1 == "deck" { print $2 }' "${SOS_ANSWERS:-/dev/null}" 2>/dev/null); do
+        dir="$HOME/decks/$name"
+        settings_ok "$dir" || abort unknown "$(copy deck.settings_bad "$name")" "$(copy deck.settings_bad.fix)"
+        here="$(git -C "$dir" rev-parse HEAD 2>/dev/null)"
+        there="$(GIT_TERMINAL_PROMPT=0 git -C "$dir" ls-remote origin HEAD 2>/dev/null | awk '{ print $1 }')"
+        if [ "$here" = "$there" ]; then log "$name: backed up ($here)"
+        else log "$name: here $here, on the forge ${there:-unknown}"; warn "$(copy check.not_backed_up "$name")"; fi
+    done
+    record_set installer_version "$SOS_VERSION"
+    ok "$(copy stage.check.done)"
 }
 
 # ── Running the stages ──────────────────────────────────────────────────────

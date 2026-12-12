@@ -352,7 +352,9 @@ arrive_while() {
 }
 
 # The closing splash mirrors the hello: the rule, the wordmark, the ring, then
-# how long it took, the deck by name, and one Return to open it (wired in 6.3).
+# how long it took, the deck by name, and "Installation complete. Open Claude
+# Code to continue." No action and no Return: the operator opens Claude Code
+# their way (terminal or desktop app), which signs them in itself (Shyam 12/12).
 splash_close() { # SECONDS_TAKEN DECK
     local took
     if [ "$1" -le 1 ]; then took="$(copy close.one_second)"
@@ -366,8 +368,9 @@ splash_close() { # SECONDS_TAKEN DECK
     breathe 2
     printf '        %s\n' "$(copy close.installed "$took")"
     printf '        %s%s%s\n\n\n' "$BOLD" "$(copy close.deck "$2")" "$RESET"
-    printf '    '; rule '─' 28; printf ' %sv%s%s %s─%s\n' "$DIM" "$SOS_VERSION" "$RESET" "$DIM" "$RESET"
-    wait_return "$(copy close.return)"
-    cursor_show; printf '\n\n'
+    printf '    '; rule '─' 28; printf ' %sv%s%s %s─%s\n\n' "$DIM" "$SOS_VERSION" "$RESET" "$DIM" "$RESET"
+    printf '    %s\n' "$(copy close.complete)"
+    log "installation complete"
+    cursor_show; printf '\n'
     return 0
 }
