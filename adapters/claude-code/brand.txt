@@ -1,0 +1,24 @@
+# Sublingual OS's words inside Claude Code.
+# One entry per line, under its section. Lines starting with # are notes.
+# To add, change or remove one: edit the line. The installer rebuilds each
+# deck's .claude/settings.json from this file (build-settings).
+
+[greeting]
+# Shown at startup: the first on a first launch, then one at random each session.
+Sublingual OS. Think things into existence.
+Sublingual OS. Think what you can't alone.
+
+[tips]
+# Shown while it works, instead of Claude's own tips.
+Say "end session" when you're done: it saves your thinking, you pick up where you left off, and your agent comes back sharper.
+Point Sublingual OS at any file in Downloads and it can read it or add it to your deck.
+
+[thinking]
+# Shown while it thinks, instead of Claude's words.
+sublingual-os is noticing
+sublingual-os is connecting
+sublingual-os is listening
+sublingual-os is weaving
+sublingual-os is distilling
+sublingual-os is composing
+sublingual-os is holding the thread

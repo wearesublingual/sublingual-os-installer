@@ -1,0 +1,64 @@
+#!/bin/bash
+# Builds a deck's .claude/settings.json for Claude Code:
+#   settings.base.json   every Sublingual OS setting
+#   brand.txt            the greeting, tips and thinking words
+#   the deck's name      names its sessions on the phone
+#
+# Usage: adapters/claude-code/build-settings <deck-name> [output-file]
+# With no output file, prints the settings. Needs jq.
+
+set -u
+set -o pipefail
+
+HERE="$(cd "$(dirname "$0")" && pwd)"
+BASE="$HERE/settings.base.json"
+BRAND="$HERE/brand.txt"
+
+fail() { printf 'build-settings: %s\n' "$*" >&2; exit 1; }
+
+# The lines of one [section] in brand.txt, without notes or blank lines.
+section() {
+    awk -v want="[$1]" '
+        /^\[.*\]$/ { inside = ($0 == want); next }
+        inside && !/^#/ && NF { print }
+    ' "$BRAND"
+}
+
+# Lines on stdin as a JSON array of strings.
+as_json_array() { jq -R . | jq -s .; }
+
+main() {
+    local deck="${1:-}" out="${2:-}"
+    [ -n "$deck" ] || fail "which deck? (build-settings <deck-name> [output-file])"
+    command -v jq >/dev/null 2>&1 || fail "jq is needed"
+    [ -f "$BASE" ] || fail "missing $BASE"
+    [ -f "$BRAND" ] || fail "missing $BRAND"
+
+    local greeting tips thinking
+    greeting="$(section greeting | as_json_array)" || fail "couldn't read [greeting]"
+    tips="$(section tips | as_json_array)" || fail "couldn't read [tips]"
+    thinking="$(section thinking | as_json_array)" || fail "couldn't read [thinking]"
+
+    local result
+    result="$(jq \
+        --arg deck "$deck" \
+        --argjson greeting "$greeting" \
+        --argjson tips "$tips" \
+        --argjson thinking "$thinking" \
+        '. + {
+            companyAnnouncements: $greeting,
+            spinnerTipsEnabled: true,
+            spinnerTipsOverride: { excludeDefault: true, tips: $tips },
+            spinnerVerbs: { mode: "replace", verbs: $thinking }
+         }
+         | .env.CLAUDE_REMOTE_CONTROL_SESSION_NAME_PREFIX = $deck' \
+        "$BASE")" || fail "couldn't build the settings"
+
+    if [ -n "$out" ]; then
+        printf '%s\n' "$result" > "$out" || fail "couldn't write $out"
+    else
+        printf '%s\n' "$result"
+    fi
+}
+
+main "$@"

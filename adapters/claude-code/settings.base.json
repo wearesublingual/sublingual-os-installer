@@ -1,0 +1,144 @@
+{
+  "$schema": "https://json.schemastore.org/claude-code-settings.json",
+  "model": "claude-opus-5-5",
+  "effortLevel": "medium",
+  "outputStyle": "system-prompt",
+  "autoMemoryEnabled": false,
+  "includeGitInstructions": true,
+  "attribution": {
+    "commit": "Co-Authored-By: Sublingual OS <noreply@wearesublingual.co>",
+    "pr": "",
+    "sessionUrl": false
+  },
+  "permissions": {
+    "additionalDirectories": ["~/Downloads"],
+    "allow": [
+      "Skill(start-session)",
+      "Skill(end-session)",
+      "Skill(ingest)",
+      "Skill(onboarding)",
+      "Skill(new-project)",
+      "WebSearch",
+      "WebFetch",
+      "Bash(ls)",
+      "Bash(ls *)",
+      "Bash(find *)",
+      "Bash(wc *)",
+      "Bash(du *)",
+      "Bash(date)",
+      "Bash(date *)",
+      "Bash(grep *)",
+      "Bash(cat *)",
+      "Bash(head *)",
+      "Bash(tail *)",
+      "Bash(diff *)",
+      "Bash(git status)",
+      "Bash(git status *)",
+      "Bash(git log *)",
+      "Bash(git diff)",
+      "Bash(git diff *)",
+      "Bash(git show *)",
+      "Bash(git add *)",
+      "Bash(git commit *)",
+      "Bash(git mv *)",
+      "Bash(git fetch)",
+      "Bash(git fetch *)",
+      "Bash(git push)",
+      "Bash(git push *)",
+      "Bash(mkdir *)",
+      "Bash(mv *)",
+      "Bash(cp *)",
+      "Bash(trash *)",
+      "Bash(markitdown *)",
+      "Bash(pandoc *)",
+      "Bash(pdftotext *)",
+      "Bash(pdftoppm *)",
+      "Bash(tesseract *)",
+      "Bash(ffmpeg *)",
+      "Bash(ffprobe *)",
+      "Bash(whisper-cli *)"
+    ],
+    "ask": [
+      "Bash(curl *)",
+      "Bash(wget *)",
+      "Bash(brew install *)",
+      "Bash(uv tool install *)",
+      "Bash(npm install *)",
+      "Bash(pip install *)",
+      "Bash(pip3 install *)",
+      "Bash(chmod *)"
+    ],
+    "deny": [
+      "Bash(git push --force *)",
+      "Bash(git push * --force *)",
+      "Bash(git push -f *)",
+      "Bash(git push * -f *)",
+      "Bash(git push --force-with-lease *)",
+      "Bash(git push * --force-with-lease *)",
+      "Bash(git push --no-verify *)",
+      "Bash(git push * --no-verify *)",
+      "Bash(git pull)",
+      "Bash(git pull *)",
+      "Bash(git commit --amend *)",
+      "Bash(git commit * --amend *)",
+      "Bash(git rebase *)",
+      "Bash(git reset)",
+      "Bash(git reset *)",
+      "Bash(git checkout -- *)",
+      "Bash(git restore .)",
+      "Bash(git restore . *)",
+      "Bash(git clean *)",
+      "Bash(git branch -D *)",
+      "Bash(rm)",
+      "Bash(rm *)",
+      "Read(~/.ssh/**)",
+      "Read(~/.aws/**)",
+      "Read(~/.gnupg/**)",
+      "Read(~/.config/gcloud/**)",
+      "Read(.env)",
+      "Read(.env.*)",
+      "Edit(.env)",
+      "Edit(.env.*)"
+    ]
+  },
+  "sandbox": {
+    "enabled": true,
+    "allowUnsandboxedCommands": false,
+    "network": {
+      "allowedDomains": ["forge.wearesublingual.co"]
+    }
+  },
+  "hooks": {
+    "PreToolUse": [
+      {
+        "matcher": "Read|Edit|Write|Bash",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "\"$CLAUDE_PROJECT_DIR\"/.claude/hooks/guard.sh"
+          }
+        ]
+      }
+    ]
+  },
+  "statusLine": {
+    "type": "command",
+    "command": "\"$CLAUDE_PROJECT_DIR\"/.claude/hooks/statusline.sh"
+  },
+  "enabledPlugins": {
+    "document-skills@anthropic-agent-skills": true,
+    "skill-creator@claude-plugins-official": true
+  },
+  "env": {
+    "CLAUDE_CODE_SUBPROCESS_ENV_SCRUB": "1",
+    "CLAUDE_CODE_ENABLE_AWAY_SUMMARY": "1",
+    "CLAUDE_CODE_DISABLE_FEEDBACK_SURVEY": "1",
+    "CLAUDE_CODE_DISABLE_AUTO_MEMORY": "1",
+    "CLAUDE_CODE_DISABLE_MODEL_ACCESS_FALLBACK": "1",
+    "CLAUDE_CODE_DISABLE_BUNDLED_SKILLS": "1",
+    "CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION": "false",
+    "DISABLE_TELEMETRY": "1",
+    "DISABLE_ERROR_REPORTING": "1",
+    "BASH_MAX_TIMEOUT_MS": "1800000"
+  }
+}
