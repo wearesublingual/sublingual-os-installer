@@ -1,0 +1,3 @@
+#!/bin/sh
+# Prints the bench Macs' test password for ssh (they are throwaway copies; password: admin).
+echo admin

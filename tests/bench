@@ -4,7 +4,10 @@
 # Every test starts from a clean Mac and throws its copy away afterwards:
 #   tests/bench new test-1            copy the fresh Mac (sos-fresh-sequoia)
 #   tests/bench start test-1          boot it, with this repository shared in (read-only)
-#   tests/bench ssh test-1            log in to it (password: admin)
+#   tests/bench ssh test-1            log in to it (no password to type)
+#   tests/bench ssh test-1 CMD        run one command in it
+#   tests/bench watch test-1 [CMD]    run CMD (default: the installer) in Terminal
+#                                     inside the VM's window, to watch it live
 #   tests/bench save test-1 after-homebrew   keep its current state as a checkpoint
 #   tests/bench new test-2 after-homebrew    start a later test from that checkpoint
 #   tests/bench stop test-1           shut it down
@@ -58,6 +61,13 @@ cmd_start() {
     say "… starting $name (its window will open)"
     local ip
     ip="$(tart ip "$name" --wait 180 2>/dev/null)" || fail "$name didn't come up; see /tmp/bench-$name.log"
+    # The address comes before the login does: wait until ssh answers.
+    local tries=0
+    until nc -z -G 3 "$ip" 22 >/dev/null 2>&1; do
+        tries=$((tries + 1))
+        [ "$tries" -ge 60 ] && fail "$name is up at $ip but its ssh never answered"
+        sleep 2
+    done
     say "✓ $name is up at $ip"
     say "  log in:  tests/bench ssh $name   (password: $VM_USER)"
     say "  this repository inside it:  \"/Volumes/My Shared Files/$SHARE_NAME\""
@@ -71,8 +81,23 @@ cmd_ssh() {
     ip="$(tart ip "$name" 2>/dev/null)" || fail "couldn't find $name's address"
     # The VMs are throwaway copies whose host keys change every time:
     # don't record them, and don't warn about them.
+    # The password comes from tests/bench-askpass, so nobody types it.
+    SSH_ASKPASS="$REPO/tests/bench-askpass" SSH_ASKPASS_REQUIRE=force \
     ssh -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o LogLevel=ERROR \
+        -o PubkeyAuthentication=no -o ConnectTimeout=15 -o ServerAliveInterval=5 -o ServerAliveCountMax=3 \
         "$VM_USER@$ip" "$@"
+}
+
+cmd_watch() {
+    need_name "${1:-}"
+    local name="$1"; shift
+    running "$name" || fail "$name isn't running (tests/bench start $name)"
+    local remote="${*:-cd \"/Volumes/My Shared Files/$SHARE_NAME\" \&\& ./sos install}"
+    # Inside the VM: a .command file, which macOS opens in its own Terminal,
+    # on the VM's screen, so a person watching its window sees the run.
+    cmd_ssh "$name" "printf '%s\\n' '#!/bin/bash' 'clear' '$remote' 'printf \"\\n(finished; this window can close)\\n\"' > /tmp/bench-watch.command && chmod +x /tmp/bench-watch.command && open /tmp/bench-watch.command" \
+        || fail "couldn't open Terminal inside $name"
+    say "✓ running in Terminal inside $name's window"
 }
 
 cmd_stop() {
@@ -114,11 +139,12 @@ main() {
         new)    cmd_new "$@" ;;
         start)  cmd_start "$@" ;;
         ssh)    cmd_ssh "$@" ;;
+        watch)  cmd_watch "$@" ;;
         stop)   cmd_stop "$@" ;;
         save)   cmd_save "$@" ;;
         delete) cmd_delete "$@" ;;
         list)   cmd_list ;;
-        *)      sed -n '2,19p' "$0" | sed 's/^# \{0,1\}//' ;;
+        *)      sed -n '2,22p' "$0" | sed 's/^# \{0,1\}//' ;;
     esac
 }
 
