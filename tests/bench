@@ -1,0 +1,125 @@
+#!/bin/bash
+# The Tart test bench for the Sublingual OS Installer.
+#
+# Every test starts from a clean Mac and throws its copy away afterwards:
+#   tests/bench new test-1            copy the fresh Mac (sos-fresh-sequoia)
+#   tests/bench start test-1          boot it, with this repository shared in (read-only)
+#   tests/bench ssh test-1            log in to it (password: admin)
+#   tests/bench save test-1 after-homebrew   keep its current state as a checkpoint
+#   tests/bench new test-2 after-homebrew    start a later test from that checkpoint
+#   tests/bench stop test-1           shut it down
+#   tests/bench delete test-1         throw it away
+#   tests/bench list                  what's on the bench
+#
+# Inside a running VM, this repository is at:
+#   "/Volumes/My Shared Files/installer"
+#
+# The fresh Mac itself (sos-fresh-sequoia) and checkpoints are never run
+# directly: only copies are. See the development plan, slices 0.2 and 0.3.
+
+set -u
+set -o pipefail
+
+FRESH="sos-fresh-sequoia"
+REPO="$(cd "$(dirname "$0")/.." && pwd)"
+SHARE_NAME="installer"
+VM_USER="admin"
+
+say()  { printf '%s\n' "$*"; }
+fail() { printf 'bench: %s\n' "$*" >&2; exit 1; }
+
+need_name() { [ -n "${1:-}" ] || fail "which VM? (tests/bench list shows them)"; }
+
+exists() { tart list --quiet 2>/dev/null | grep -x "$1" >/dev/null; }
+
+running() { tart list 2>/dev/null | awk -v n="$1" '$2 == n && $NF == "running" { found = 1 } END { exit !found }'; }
+
+# A VM we must never boot or delete by accident: the fresh Mac and checkpoints.
+protected() { [ "$1" = "$FRESH" ] || case "$1" in after-*) true ;; *) false ;; esac; }
+
+cmd_new() {
+    need_name "${1:-}"
+    local name="$1" from="${2:-$FRESH}"
+    exists "$from" || fail "no VM or checkpoint called $from"
+    exists "$name" && fail "$name already exists (delete it first, or pick another name)"
+    tart clone "$from" "$name" || fail "couldn't copy $from"
+    say "✓ $name is a fresh copy of $from"
+}
+
+cmd_start() {
+    need_name "${1:-}"
+    local name="$1"
+    protected "$name" && fail "$name is a protected original; copy it with 'new' and start the copy"
+    exists "$name" || fail "no VM called $name"
+    running "$name" && { say "$name is already running"; return 0; }
+    # tart run stays busy while the VM runs, so it goes to the background;
+    # its own messages go to a log next to the VM list.
+    nohup tart run "$name" --dir="$SHARE_NAME:$REPO:ro" >"/tmp/bench-$name.log" 2>&1 &
+    say "… starting $name (its window will open)"
+    local ip
+    ip="$(tart ip "$name" --wait 180 2>/dev/null)" || fail "$name didn't come up; see /tmp/bench-$name.log"
+    say "✓ $name is up at $ip"
+    say "  log in:  tests/bench ssh $name   (password: $VM_USER)"
+    say "  this repository inside it:  \"/Volumes/My Shared Files/$SHARE_NAME\""
+}
+
+cmd_ssh() {
+    need_name "${1:-}"
+    local name="$1"; shift
+    running "$name" || fail "$name isn't running (tests/bench start $name)"
+    local ip
+    ip="$(tart ip "$name" 2>/dev/null)" || fail "couldn't find $name's address"
+    # The VMs are throwaway copies whose host keys change every time:
+    # don't record them, and don't warn about them.
+    ssh -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o LogLevel=ERROR \
+        "$VM_USER@$ip" "$@"
+}
+
+cmd_stop() {
+    need_name "${1:-}"
+    running "$1" || { say "$1 isn't running"; return 0; }
+    tart stop "$1" --timeout 60 || fail "couldn't stop $1"
+    say "✓ $1 stopped"
+}
+
+cmd_save() {
+    need_name "${1:-}"
+    local name="$1" checkpoint="${2:-}"
+    case "$checkpoint" in after-*) ;; *) fail "name the checkpoint after-<stage>, e.g. after-homebrew" ;; esac
+    exists "$checkpoint" && fail "$checkpoint already exists (delete it first to replace it)"
+    running "$name" && cmd_stop "$name"
+    tart clone "$name" "$checkpoint" || fail "couldn't save $checkpoint"
+    say "✓ saved $name as $checkpoint"
+}
+
+cmd_delete() {
+    need_name "${1:-}"
+    local name="$1"
+    if protected "$name" && [ "${2:-}" != "--yes-really" ]; then
+        fail "$name is protected; to delete it anyway: tests/bench delete $name --yes-really"
+    fi
+    exists "$name" || { say "no VM called $name"; return 0; }
+    running "$name" && cmd_stop "$name"
+    tart delete "$name" || fail "couldn't delete $name"
+    say "✓ $name deleted"
+}
+
+cmd_list() { tart list; }
+
+main() {
+    command -v tart >/dev/null 2>&1 || fail "Tart isn't installed (brew install openai/tools/tart)"
+    local cmd="${1:-}"
+    [ $# -gt 0 ] && shift
+    case "$cmd" in
+        new)    cmd_new "$@" ;;
+        start)  cmd_start "$@" ;;
+        ssh)    cmd_ssh "$@" ;;
+        stop)   cmd_stop "$@" ;;
+        save)   cmd_save "$@" ;;
+        delete) cmd_delete "$@" ;;
+        list)   cmd_list ;;
+        *)      sed -n '2,19p' "$0" | sed 's/^# \{0,1\}//' ;;
+    esac
+}
+
+main "$@"
