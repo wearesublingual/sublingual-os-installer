@@ -30,6 +30,7 @@ SOS_COPY="$SOS_DIR/copy.txt"                # every word the installer shows
 SOS_BRAND=""                               # scratch file: brand lines used so far
 SOS_SCREEN=""                              # scratch file: Part 1's lines, for the fade
 SOS_STARTED=0                              # when this run began (seconds)
+SOS_ANSWERS=""                             # scratch file: the operator's answers
 # Every download we make gives up if it stalls (under 1 KB/s for a minute),
 # and curl's own retries fetch it again.
 CURL=(curl --proto '=https' --tlsv1.2 -fsSL --retry 3 --speed-limit 1024 --speed-time 60)
@@ -162,6 +163,7 @@ stage_plan() {
     [ "$DRY_RUN" = 1 ] && return 0
     wait_return "$(copy plan.return)"
     log "the operator pressed Return to begin"
+    ask_phone
 }
 
 # ── Homebrew, and the Mac password ──────────────────────────────────────────
@@ -241,6 +243,82 @@ stage_homebrew() {
     fi
 }
 
+# ── The phone question (asked up front, applied in Part 1's adapter stage) ──
+
+# ask_phone: asked right after the plan's Return, with the password, so every
+# question comes before the long wait. The answer waits in SOS_ANSWERS.
+ask_phone() {
+    local a
+    [ -n "${SOS_ANSWERS:-}" ] || return 0
+    grep -qs '^phone=' "$SOS_ANSWERS" && return 0
+    # Already on (an earlier run, or the operator): nothing to ask.
+    if [ "$(jq -r '.remoteControlAtStartup // false' "$HOME/.claude/settings.json" 2>/dev/null)" = true ]; then
+        printf 'phone=yes\n' >> "$SOS_ANSWERS"; log "phone question skipped: remote sessions already on"; return 0
+    fi
+    printf '\n  %s\n  %s%s%s\n' "$(copy adapter.question)" "$DIM" "$(copy adapter.question.note)" "$RESET"
+    while :; do
+        ask "$(copy adapter.answer)" || { a=no; log "no one to ask: phone access left off"; break; }
+        a="$(printf '%s' "$ASK_ANSWER" | tr '[:upper:]' '[:lower:]' | tr -d ' ')"
+        case "$a" in y|yes) a=yes; break ;; n|no) a=no; break ;; esac
+    done
+    printf 'phone=%s\n' "$a" >> "$SOS_ANSWERS"
+    log "phone question: $a"
+}
+
+# The one Mac-level setting (Shyam 12/12, asked): Remote Control at startup,
+# merged into ~/.claude/settings.json with jq. The operator's file is backed up
+# first and nothing else in it changes; an unreadable file is left alone.
+stage_adapter() {
+    local file="$HOME/.claude/settings.json" answer backup merged
+    answer="$(awk -F= '$1 == "phone" { print $2 }' "${SOS_ANSWERS:-/dev/null}" 2>/dev/null)"
+    [ -n "$answer" ] || { ask_phone; answer="$(awk -F= '$1 == "phone" { print $2 }' "${SOS_ANSWERS:-/dev/null}" 2>/dev/null)"; }
+    if [ "$answer" != yes ]; then ok "$(copy adapter.off)"; return 0; fi
+
+    if [ ! -f "$file" ]; then
+        mkdir -p "$HOME/.claude"
+        printf '{\n  "remoteControlAtStartup": true\n}\n' > "$file"
+        record_set settings_created "$file"
+        log "created $file with Remote Control on"
+        ok "$(copy adapter.on_new)"; return 0
+    fi
+    if ! jq -e . "$file" >/dev/null 2>&1; then
+        log "$file isn't readable JSON: left alone"
+        warn "$(copy adapter.unreadable)"; return 0
+    fi
+    if [ "$(jq -r '.remoteControlAtStartup // false' "$file")" = true ]; then
+        ok "$(copy adapter.already_on)"; return 0
+    fi
+    mkdir -p "$SOS_HOME/backups"
+    backup="$SOS_HOME/backups/claude-settings.$(date '+%Y%m%d-%H%M%S').json"
+    cp -p "$file" "$backup" || abort permission "$(copy stop.cannot_create "$backup")"
+    merged="$(mktemp "$SOS_TMP/claude-settings.XXXXXX")"
+    if ! jq '.remoteControlAtStartup = true' "$file" > "$merged" || ! jq -e . "$merged" >/dev/null; then
+        rm -f "$merged"; abort unknown "$(copy adapter.unreadable)"
+    fi
+    cat "$merged" > "$file"; rm -f "$merged"      # in place: the file keeps its owner and permissions
+    record_set settings_backup "$backup"
+    log "Remote Control on; the operator's settings backed up to $backup"
+    ok "$(copy adapter.on)"
+}
+
+# ── The Claude app ──────────────────────────────────────────────────────────
+
+# Installed only if it isn't in Applications (Homebrew refuses an app that's
+# already there; an existing one updates itself). No sign-in here: the app
+# signs the operator in the first time it opens (Shyam 12/12).
+stage_app() {
+    if [ -d /Applications/Claude.app ]; then
+        log "the Claude app is already in /Applications"
+        ok "$(copy app.already)"; return 0
+    fi
+    WORK_STALL=180 WORK_WATCH="$(brew --cache)" \
+        work "$(copy stage.app.verb)" "$(copy stage.app.detail)" brew install --cask claude \
+        || abort network "$(copy app.failed)" "$(copy tools.failed.fix)"
+    [ -d /Applications/Claude.app ] || abort unknown "$(copy app.failed)" "$(copy tools.failed.fix)"
+    record_installed claude-app
+    ok "$(copy stage.app.done)"
+}
+
 # ── The tools ───────────────────────────────────────────────────────────────
 
 SOS_MODEL_URL="https://huggingface.co/ggerganov/whisper.cpp/resolve/5359861c739e955e79d9a303bcbc70fb988958b1/ggml-large-v3-turbo-q5_0.bin"
@@ -251,6 +329,12 @@ SOS_MODEL_SHA="394221709cd5ad1f40c46e6031ca61bce88931e6e088c188294c6d5a55ffa7e2"
 record_installed() {
     local rec="$SOS_HOME/record"
     grep -qsx "installed=$1" "$rec" || printf 'installed=%s\n' "$1" >> "$rec"
+}
+
+# record_set KEY VALUE: a first-run fact the record keeps (never overwritten).
+record_set() {
+    local rec="$SOS_HOME/record"
+    grep -qs "^$1=" "$rec" || printf '%s=%s\n' "$1" "$2" >> "$rec"
 }
 
 # add_path_line DIR: one labelled line in ~/.zprofile putting DIR on the PATH,
@@ -364,8 +448,6 @@ placeholder() {
     ok "$(copy "stage.$1.done")"
 }
 
-stage_adapter()   { placeholder adapter "ask the phone question; set the one Mac-level key if yes"; }
-stage_app()       { placeholder app "install the Claude desktop app if missing"; }
 stage_key()       { placeholder key "ask for the Sublingual key; store it in the keychain; check it"; }
 stage_skills()    { placeholder skills "clone sublingual/skills at its latest release tag"; }
 stage_decks()     { arrive "test-deck" 2; placeholder decks "clone each deck; .gitignore; author; prepare; the install commit"; }
@@ -447,6 +529,7 @@ on_exit() {
     [ -n "$STAGE_RESULT" ] && rm -f "$STAGE_RESULT"
     [ -n "$SOS_BRAND" ] && rm -f "$SOS_BRAND"
     [ -n "${SOS_SCREEN:-}" ] && rm -f "$SOS_SCREEN"
+    [ -n "$SOS_ANSWERS" ] && rm -f "$SOS_ANSWERS"
     return 0
 }
 
@@ -495,6 +578,7 @@ main() {
     fi
     SOS_BRAND="$(mktemp "$SOS_TMP/sos-brand.XXXXXX")"; printf '0\n' > "$SOS_BRAND"
     SOS_SCREEN="$(mktemp "$SOS_TMP/sos-screen.XXXXXX")"   # Part 1's lines, for the fade
+    SOS_ANSWERS="$(mktemp "$SOS_TMP/sos-answers.XXXXXX")" # the operator's answers, for later stages
     trap on_interrupt INT TERM
     trap on_exit EXIT
     SOS_STARTED="$SECONDS"

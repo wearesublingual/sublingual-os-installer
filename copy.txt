@@ -90,11 +90,19 @@ stage.adapter.detail=phone access
 stage.adapter.done=Phone access set
 adapter.question=Would you like to reach your Sublingual OS sessions from your phone, tablet or another computer? (For remote sessions to work, this Mac must stay on and awake.)
 adapter.question.note=This covers every Claude Code session on this Mac, and you can turn it off later.
+adapter.answer=Type yes or no, then Return:
+adapter.on=Remote sessions on (your Claude settings were backed up first)
+adapter.on_new=Remote sessions on
+adapter.already_on=Remote sessions were already on
+adapter.off=Remote sessions off: you can turn them on later
+adapter.unreadable=Your Claude settings file couldn't be read, so it was left alone and remote sessions weren't turned on.
 
-stage.app.title=The Claude app
+stage.app.title=The Claude desktop app
 stage.app.verb=settling in
-stage.app.detail=checking Applications
-stage.app.done=The Claude app is ready
+stage.app.detail=the Claude desktop app
+stage.app.done=The Claude desktop app is ready
+app.already=The Claude desktop app is already here
+app.failed=The Claude desktop app didn't finish installing.
 
 stage.key.title=Your key
 stage.key.verb=listening
