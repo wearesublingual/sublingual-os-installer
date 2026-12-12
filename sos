@@ -30,6 +30,9 @@ SOS_COPY="$SOS_DIR/copy.txt"                # every word the installer shows
 SOS_BRAND=""                               # scratch file: brand lines used so far
 SOS_SCREEN=""                              # scratch file: Part 1's lines, for the fade
 SOS_STARTED=0                              # when this run began (seconds)
+# Every download we make gives up if it stalls (under 1 KB/s for a minute),
+# and curl's own retries fetch it again.
+CURL=(curl --proto '=https' --tlsv1.2 -fsSL --retry 3 --speed-limit 1024 --speed-time 60)
 
 DRY_RUN=0
 ONLY_STAGE=""
@@ -94,7 +97,264 @@ abort() {
     exit 1
 }
 
-# ── The stages (placeholders: each fills in during Phases 3 to 6) ───────────
+# ── Part 1 · Base ───────────────────────────────────────────────────────────
+
+SOS_MIN_FREE_GB="${SOS_MIN_FREE_GB:-10}"   # the base takes ~5 GB (measured 12/12); 10 leaves room
+
+# preflight_gather FILE: what this Mac is, as key=value lines. Reads only; never
+# calls git or python3 (on a new Mac they are stubs that open Apple's dialog).
+# SOS_TEST_MACOS and SOS_TEST_ENROLLMENT stand in for a Mac the bench can't be.
+preflight_gather() {
+    {
+        printf 'macos=%s\n' "${SOS_TEST_MACOS:-$(sw_vers -productVersion)}"
+        printf 'arch=%s\n' "$(uname -m)"
+        printf 'translated=%s\n' "$(sysctl -n sysctl.proc_translated 2>/dev/null || echo 0)"
+        case " $(id -Gn) " in *" admin "*) printf 'admin=yes\n' ;; *) printf 'admin=no\n' ;; esac
+        # The disk the home folder is on (the startup disk if that can't be read).
+        printf 'free_gb=%s\n' "$( { df -k "$HOME" 2>/dev/null || df -k /; } | awk 'NR == 2 { printf "%d", $4 / 1048576 }')"
+        local enrollment
+        enrollment="${SOS_TEST_ENROLLMENT:-$(profiles status -type enrollment 2>/dev/null)}"
+        if grep -qiE '^(MDM enrollment|Enrolled via DEP): *Yes' <<< "$enrollment"; then
+            printf 'managed=yes\n'
+        else
+            printf 'managed=no\n'
+        fi
+        printf 'apple_tools=%s\n' "$(xcode-select -p >/dev/null 2>&1 && echo yes || echo no)"
+        printf 'homebrew=%s\n' "$( { [ -x /opt/homebrew/bin/brew ] || [ -x /usr/local/bin/brew ]; } && echo yes || echo no)"
+    } > "$1"
+}
+
+stage_preflight() {
+    local facts macos major chip free
+    facts="$(mktemp "$SOS_TMP/sos-preflight.XXXXXX")"
+    # Reading the Mac changes nothing, so it runs in a dry run too.
+    DRY_RUN=0 work "$(copy stage.preflight.verb)" "$(copy stage.preflight.detail)" preflight_gather "$facts" \
+        || abort unknown "$(copy stop.unknown)"
+    log "this Mac: $(tr '\n' ' ' < "$facts")"
+    get() { awk -F= -v k="$1" '$1 == k { print $2 }' "$facts"; }
+
+    macos="$(get macos)"; major="${macos%%.*}"
+    [ "$major" -ge 14 ] 2>/dev/null \
+        || abort macos "$(copy preflight.old_macos "$macos")" "$(copy preflight.old_macos.fix)"
+    [ "$(get managed)" = no ] \
+        || abort managed "$(copy preflight.managed)" "$(copy preflight.managed.fix)"
+    [ "$(get admin)" = yes ] \
+        || abort permission "$(copy preflight.not_admin "$(id -un)")" "$(copy preflight.not_admin.fix)"
+    free="$(get free_gb)"
+    [ "$free" -ge "$SOS_MIN_FREE_GB" ] \
+        || abort space "$(copy preflight.space "$free" "$SOS_MIN_FREE_GB")" "$(copy preflight.space.fix)"
+
+    if [ "$(get arch)" = arm64 ] || [ "$(get translated)" = 1 ]; then chip="$(copy chip.apple)"; else chip="$(copy chip.intel)"; fi
+    rm -f "$facts"
+    ok "$(copy stage.preflight.done "$macos" "$chip" "$free")"
+}
+
+# The plan: the two parts with rough times, the three things we'll ask for,
+# and the install's one Return. A dry run shows it and stops without asking.
+stage_plan() {
+    local w=44 p1 p2
+    p1="$(copy part.1)"; p2="$(copy part.2)"
+    printf '\n  %s\n\n' "$(copy plan.title)"
+    printf '  %s%*s%s%s\n' "$p1" $(( w - ${#p1} )) "" "$DIM" "$(copy plan.part1.time)$RESET"
+    printf '  %s%*s%s%s\n' "$p2" $(( w - ${#p2} )) "" "$DIM" "$(copy plan.part2.time)$RESET"
+    printf '\n  %s\n' "$(copy plan.asks)"
+    printf '    %s\n    %s\n    %s\n' "$(copy plan.ask1)" "$(copy plan.ask2)" "$(copy plan.ask3)"
+    [ "$DRY_RUN" = 1 ] && return 0
+    wait_return "$(copy plan.return)"
+    log "the operator pressed Return to begin"
+}
+
+# ── Homebrew, and the Mac password ──────────────────────────────────────────
+
+SOS_SUDO_PID=""   # the keep-alive, so the password is asked once for the whole run
+
+# Where Homebrew lives: /opt/homebrew on an Apple chip, /usr/local on Intel.
+brew_path() {
+    if [ -x /opt/homebrew/bin/brew ]; then echo /opt/homebrew/bin/brew
+    elif [ -x /usr/local/bin/brew ]; then echo /usr/local/bin/brew
+    else return 1; fi
+}
+
+# Called before every stage (stages run in subshells): Homebrew and
+# ~/.local/bin (Claude Code, markitdown) on the PATH.
+load_paths() {
+    local brew
+    case ":$PATH:" in *":$HOME/.local/bin:"*) ;; *) PATH="$HOME/.local/bin:$PATH" ;; esac
+    brew="$(brew_path)" || return 0
+    eval "$("$brew" shellenv)"
+}
+
+# Ask for the Mac password once (sudo, from the keyboard) and keep it warm in
+# the background until the installer ends; on_exit stops it and forgets it.
+sudo_once() {
+    sudo -n true 2>/dev/null && return 0
+    { : </dev/tty; } 2>/dev/null \
+        || abort permission "$(copy homebrew.no_keyboard)" "$(copy homebrew.no_keyboard.fix)"
+    printf '\n  %s\n' "$(copy homebrew.password_note)"
+    cursor_show
+    # shellcheck disable=SC2024  # sudo reads the password from the keyboard: intended
+    sudo -p "  $(copy homebrew.prompt) " -v < /dev/tty \
+        || abort permission "$(copy homebrew.wrong_password)" "$(copy homebrew.wrong_password.fix)"
+    cursor_hide
+    log "the Mac password was accepted"
+    printf '\n'
+}
+
+sudo_keepalive_start() {
+    [ -n "$SOS_SUDO_PID" ] && return 0
+    ( while kill -0 "$$" 2>/dev/null; do sudo -n true 2>/dev/null; sleep 50; done ) &
+    SOS_SUDO_PID=$!
+    log "keeping the password warm (pid $SOS_SUDO_PID)"
+}
+
+stage_homebrew() {
+    local brew line
+    if brew="$(brew_path)"; then
+        log "Homebrew already at $brew"
+        ok "$(copy homebrew.already)"
+    else
+        sudo_once
+        # Homebrew's own installer, downloaded first (a failed download stops
+        # here, plainly), then run in its documented no-questions mode; it
+        # brings Apple's developer tools without the dialog.
+        local script
+        script="$(mktemp "$SOS_TMP/homebrew-install.XXXXXX")"
+        run "${CURL[@]}" \
+            https://raw.githubusercontent.com/Homebrew/install/HEAD/install.sh -o "$script" \
+            || abort network "$(copy homebrew.failed)" "$(copy homebrew.failed.fix)"
+        NONINTERACTIVE=1 work "$(copy stage.homebrew.verb)" "$(copy stage.homebrew.detail)" /bin/bash "$script" \
+            || abort network "$(copy homebrew.failed)" "$(copy homebrew.failed.fix)"
+        rm -f "$script"
+        brew="$(brew_path)" || abort unknown "$(copy homebrew.failed)" "$(copy homebrew.failed.fix)"
+        ok "$(copy stage.homebrew.done)"
+    fi
+    # One labelled line, so Homebrew works in every new Terminal window
+    # (Apple chip only: on Intel, /usr/local/bin is already on the PATH).
+    if [ "$brew" = /opt/homebrew/bin/brew ]; then
+        # shellcheck disable=SC2016  # written literally, expanded by each new shell
+        line='eval "$(/opt/homebrew/bin/brew shellenv)"  # added by Sublingual OS'
+        # Already set up by the operator (in any of zsh's start files): leave it.
+        if ! grep -qs 'brew shellenv' "$HOME/.zprofile" "$HOME/.zshrc" "$HOME/.zshenv"; then
+            printf '\n%s\n' "$line" >> "$HOME/.zprofile"
+            log "added Homebrew's line to ~/.zprofile"
+        fi
+    fi
+}
+
+# ── The tools ───────────────────────────────────────────────────────────────
+
+SOS_MODEL_URL="https://huggingface.co/ggerganov/whisper.cpp/resolve/5359861c739e955e79d9a303bcbc70fb988958b1/ggml-large-v3-turbo-q5_0.bin"
+SOS_MODEL_SHA="394221709cd5ad1f40c46e6031ca61bce88931e6e088c188294c6d5a55ffa7e2"
+
+# record_installed NAME: a first-run fact the record keeps (slice 6.2): we
+# installed NAME, so an uninstall may remove it. A rerun never overwrites it.
+record_installed() {
+    local rec="$SOS_HOME/record"
+    grep -qsx "installed=$1" "$rec" || printf 'installed=%s\n' "$1" >> "$rec"
+}
+
+# add_path_line DIR: one labelled line in ~/.zprofile putting DIR on the PATH,
+# unless one of zsh's start files already mentions it.
+add_path_line() {
+    if ! grep -qs "$1" "$HOME/.zprofile" "$HOME/.zshrc" "$HOME/.zshenv"; then
+        # shellcheck disable=SC2016  # written literally, expanded by each new shell
+        printf '\nexport PATH="%s:$PATH"  # added by Sublingual OS\n' "$1" >> "$HOME/.zprofile"
+        log "added $1 to the PATH in ~/.zprofile"
+    fi
+}
+
+model_ok() { # the speech model is there and matches its fingerprint
+    [ -f "$SOS_HOME/models/whisper.bin" ] || return 1
+    [ "$(shasum -a 256 "$SOS_HOME/models/whisper.bin" | awk '{ print $1 }')" = "$SOS_MODEL_SHA" ]
+}
+
+stage_tools() {
+    local brewfile="$SOS_DIR/base/mac/Brewfile" name missing="" tools script tmp
+    export HOMEBREW_NO_ANALYTICS=1 HOMEBREW_NO_ENV_HINTS=1   # for this run only
+
+    # 1. Homebrew's tools: only what's missing.
+    # Only lines that look like a tool's name (Homebrew may print other lines).
+    for name in $(brew bundle list --formula --file="$brewfile" 2>/dev/null | grep -E '^[a-z0-9][a-z0-9@+._-]*$'); do
+        brew list --formula "$name" >/dev/null 2>&1 || missing="$missing $name"
+    done
+    log "Brewfile, missing:${missing:- nothing}"
+    if [ -n "$missing" ]; then
+        # If nothing moves for 3 minutes (the log, Homebrew's downloads, its
+        # installed packages), a download has stalled: stop and run it again
+        # once (what's downloaded is kept).
+        local tries=0 status=124
+        while [ "$status" = 124 ] && [ "$tries" -lt 2 ]; do
+            tries=$(( tries + 1 ))
+            [ "$tries" = 2 ] && warn "$(copy tools.stalled_retry)"
+            WORK_STALL=180 WORK_WATCH="$(brew --cache) $(brew --cellar)" \
+                work "$(copy stage.tools.verb)" "$(copy tools.detail.brew)" \
+                brew bundle install --file="$brewfile" --no-upgrade
+            status=$?
+        done
+        [ "$status" = 124 ] && abort network "$(copy tools.stalled)" "$(copy tools.stalled.fix)"
+        [ "$status" = 0 ] || abort network "$(copy tools.failed)" "$(copy tools.failed.fix)"
+        for name in $missing; do record_installed "$name"; done
+    fi
+
+    # 2. Claude Code, by Anthropic's own installer (it updates itself).
+    if ! command -v claude >/dev/null 2>&1; then
+        script="$(mktemp "$SOS_TMP/claude-install.XXXXXX")"
+        run "${CURL[@]}" https://claude.ai/install.sh -o "$script" \
+            || abort network "$(copy tools.failed)" "$(copy tools.failed.fix)"
+        work "$(copy stage.tools.verb)" "$(copy tools.detail.claude)" /bin/bash "$script" \
+            || abort network "$(copy tools.failed)" "$(copy tools.failed.fix)"
+        rm -f "$script"
+        record_installed claude-code
+    fi
+
+    # 3. markitdown, through uv, with its document readers.
+    tools="$(uv tool list 2>/dev/null)"
+    if ! grep -q '^markitdown ' <<< "$tools"; then
+        # uv's own Python 3.12, never Apple's 3.9 (with 3.9, uv quietly picks a
+        # years-old markitdown); and 0.1 or newer, so that can't happen silently.
+        work "$(copy stage.tools.verb)" "$(copy tools.detail.markitdown)" \
+            uv tool install --python 3.12 'markitdown[all]>=0.1' \
+            || abort network "$(copy tools.failed)" "$(copy tools.failed.fix)"
+        record_installed markitdown
+    fi
+    add_path_line "$HOME/.local/bin"
+    export PATH="$HOME/.local/bin:$PATH"
+
+    # 4. The speech model: downloaded, then kept only if its fingerprint matches.
+    if ! model_ok; then
+        mkdir -p "$SOS_HOME/models"
+        tmp="$SOS_HOME/models/whisper.bin.download"
+        work "$(copy stage.tools.verb)" "$(copy tools.detail.model)" \
+            "${CURL[@]}" -C - "$SOS_MODEL_URL" -o "$tmp" \
+            || abort network "$(copy tools.model_bad)" "$(copy tools.model_bad.fix)"
+        if [ "$(shasum -a 256 "$tmp" | awk '{ print $1 }')" != "$SOS_MODEL_SHA" ]; then
+            rm -f "$tmp"
+            abort network "$(copy tools.model_bad)" "$(copy tools.model_bad.fix)"
+        fi
+        mv "$tmp" "$SOS_HOME/models/whisper.bin"
+        record_installed speech-model
+    fi
+
+    # 5. Every tool answers.
+    for name in git jq uv pandoc pdftotext pdftoppm tesseract ffmpeg whisper-cli claude markitdown; do
+        command -v "$name" >/dev/null 2>&1 \
+            || abort unknown "$(copy tools.not_answering "$name")" "$(copy tools.not_answering.fix)"
+    done
+    log "every tool answers: $(claude --version 2>/dev/null) · $(whisper-cli --version 2>&1 | head -1)"
+    ok "$(copy stage.tools.done)"
+}
+
+# The folders: created only if missing; never touched if they're there.
+stage_folders() {
+    local d
+    for d in "$HOME/decks" "$SOS_HOME" "$SOS_HOME/models"; do
+        [ -d "$d" ] || { mkdir -p "$d" && log "created $d"; } \
+            || abort permission "$(copy stop.cannot_create "$d")"
+    done
+    ok "$(copy stage.folders.done)"
+}
+
+# ── Not built yet: placeholders (Phases 4 to 6) ─────────────────────────────
 
 # placeholder NAME NOTE: the stage's moving line and its done line; the note
 # (what the real stage will do) goes to the log.
@@ -104,11 +364,6 @@ placeholder() {
     ok "$(copy "stage.$1.done")"
 }
 
-stage_preflight() { placeholder preflight "check this Mac: macOS 14 or later, chip, admin, space, not company-managed"; }
-stage_plan()      { placeholder plan "show the plan: two parts, three questions, one Return"; }
-stage_homebrew()  { placeholder homebrew "install Homebrew (the Mac password, once)"; }
-stage_tools()     { placeholder tools "install the Brewfile's tools, Claude Code, markitdown, the speech model"; }
-stage_folders()   { placeholder folders "create ~/decks and ~/decks/.sos"; }
 stage_adapter()   { placeholder adapter "ask the phone question; set the one Mac-level key if yes"; }
 stage_app()       { placeholder app "install the Claude desktop app if missing"; }
 stage_key()       { placeholder key "ask for the Sublingual key; store it in the keychain; check it"; }
@@ -127,7 +382,8 @@ run_stage() {
     log "--- [$n/$total] $name ($(part_of "$name"))"
     # The three indicators take turns, stage by stage.
     case $(( (n - 1) % 3 )) in 0) WORK_KIND="braille" ;; 1) WORK_KIND="ring" ;; *) WORK_KIND="dot" ;; esac
-    step "$n" "$total" "$(copy "stage.$name.title")"
+    [ "$name" = plan ] || step "$n" "$total" "$(copy "stage.$name.title")"   # the plan is a screen, not a step
+    load_paths
     ( "stage_$name" )
     status=$?
     if [ "$status" -eq 0 ]; then
@@ -152,7 +408,14 @@ run_all() {
         n=$((n + 1))
         if [ -n "$ONLY_STAGE" ] && [ "$name" != "$ONLY_STAGE" ]; then continue; fi
         if [ -z "$ONLY_STAGE" ]; then
-            if [ "$name" = preflight ]; then splash_hello; part "$(copy part.1)"; fi
+            if [ "$name" = preflight ]; then splash_hello; fi
+            # Keeps the password warm once it's given (harmless until then).
+            if [ "$name" = homebrew ] && [ "$DRY_RUN" != 1 ]; then sudo_keepalive_start; fi
+            if [ "$name" = homebrew ]; then
+                [ "$SCREEN_MOTION" = 1 ] && clear
+                : > "$SOS_SCREEN"        # the fade covers Part 1 from here
+                part "$(copy part.1)"
+            fi
             if [ "$name" = key ]; then threshold; SOS_SCREEN=""; part "$(copy part.2)"; fi
         fi
         run_stage "$n" "$name" || return 1
@@ -179,7 +442,8 @@ on_interrupt() {
 }
 
 on_exit() {
-    # Release what a stage may hold (from Phase 3: sudo -k, the keep-alive).
+    # Stop keeping the password warm, and forget it.
+    if [ -n "$SOS_SUDO_PID" ]; then kill "$SOS_SUDO_PID" 2>/dev/null; sudo -k; fi
     [ -n "$STAGE_RESULT" ] && rm -f "$STAGE_RESULT"
     [ -n "$SOS_BRAND" ] && rm -f "$SOS_BRAND"
     [ -n "${SOS_SCREEN:-}" ] && rm -f "$SOS_SCREEN"
@@ -218,7 +482,7 @@ main() {
         esac
         shift
     done
-    # --no-color is the standard NO_COLOR switch; the screen helpers (2.2) read it.
+    # --no-color is the standard NO_COLOR switch; the screen helpers read it.
     [ "$NO_COLOR_FLAG" = 1 ] && export NO_COLOR=1
     screen_init
     [ "$(id -u)" = 0 ] && { printf '%s\n' "$(copy stop.not_root)"; return 1; }
@@ -234,6 +498,8 @@ main() {
     trap on_interrupt INT TERM
     trap on_exit EXIT
     SOS_STARTED="$SECONDS"
+    # Keep the Mac awake while the installer runs (no lasting change).
+    [ "$DRY_RUN" = 1 ] || { caffeinate -i -w "$$" & }
     log_header "$cmd${ONLY_STAGE:+ --stage $ONLY_STAGE}"
     run_all
 }

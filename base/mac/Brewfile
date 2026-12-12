@@ -1,6 +1,7 @@
 # Sublingual OS: what Homebrew installs on every Mac (v0.1.0).
 # `brew bundle check` reports what's missing; `brew bundle` installs only that.
-# Not here: Claude Code (Anthropic's own installer, which updates itself),
+# Not here: the Claude app (its own stage, only if missing: Homebrew refuses an
+# app that's already there), Claude Code (Anthropic's own installer),
 # markitdown (uv), the speech model (downloaded and checked by sha256).
 
 # Tools
@@ -12,6 +13,3 @@ brew "poppler"      # pdftotext, pdftoppm
 brew "tesseract"    # text in scanned PDFs (English)
 brew "ffmpeg"       # audio conversion for transcription
 brew "whisper-cpp"  # audio into text, on the Mac
-
-# App (installed only if not already in /Applications; it updates itself)
-cask "claude"       # the Claude desktop app

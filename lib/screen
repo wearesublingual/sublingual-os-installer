@@ -13,6 +13,11 @@
 #   ok / warn TEXT          a finished line: ✓ or !
 #   stop CAUSE [FIX]        ✗, the cause, the fix, "run it again", the log
 #   ask PROMPT              one question, read from the keyboard (/dev/tty)
+#   splash_hello, threshold, splash_close   the opening, the turn into Part 2
+#                           (Part 1 fading first), and the closing splash
+#   arrive NAME SECONDS     the deck's name lighting up letter by letter
+# With WORK_STALL=SECONDS, work stops a command whose output hasn't moved for
+# that long and returns 124 (a stalled download).
 
 # ── Words ───────────────────────────────────────────────────────────────────
 
@@ -134,6 +139,10 @@ indicator() { # FRAME: this frame of the current indicator
 
 # work VERB DETAIL CMD…: run CMD with its output in the log, under the moving
 # line. Returns CMD's status. In a dry run, logs it and runs nothing.
+# With WORK_STALL=SECONDS, a command that shows no progress for that long is
+# stopped (with everything it started) and work returns 124: a stall.
+# Progress is the log growing, or (WORK_WATCH="DIR …") those folders growing:
+# Homebrew, writing to a file, stays silent for minutes while it downloads.
 work() {
     local verb="$1" detail="$2" lead line cols pid status f=0 next=0 show=""
     shift 2
@@ -142,11 +151,7 @@ work() {
     log "run: $*"
     if [ "$DRY_RUN" = 1 ]; then log "  (dry run: not run)"; return 0; fi
 
-    if [ "$SCREEN_MOTION" != 1 ]; then
-        printf '  … %s · %s\n' "$lead" "$detail"
-        "$@" >> "$SOS_LOG" 2>&1 </dev/null
-        return $?
-    fi
+    [ "$SCREEN_MOTION" = 1 ] || printf '  … %s · %s\n' "$lead" "$detail"
 
     # Keep the line inside the window, so \r can redraw it in place.
     cols="$(tput cols 2>/dev/null || echo 80)"
@@ -156,9 +161,23 @@ work() {
     "$@" >> "$SOS_LOG" 2>&1 </dev/null &
     pid=$!
     # A command started in the background ignores Ctrl-C: stop it ourselves.
-    trap 'kill "$pid" 2>/dev/null; printf "\033[1B\r\033[K\033[1A\r\033[K\033[?25h"; exit 130' INT TERM
-    printf '\033[?25l\n\033[1A'      # hide the cursor; keep a line free below
+    trap 'kill_tree "$pid"; [ "$SCREEN_MOTION" = 1 ] && printf "\033[1B\r\033[K\033[1A\r\033[K\033[?25h"; exit 130' INT TERM
+    [ "$SCREEN_MOTION" = 1 ] && printf '\033[?25l\n\033[1A'   # hide the cursor; keep a line free below
+    local size last_size=-1 moved="$SECONDS"
     while kill -0 "$pid" 2>/dev/null; do
+        # The stall limit: has the command's output moved in the last WORK_STALL seconds?
+        if [ "${WORK_STALL:-0}" -gt 0 ] && [ $(( f % 10 )) -eq 0 ]; then
+            size="$(progress_size)"
+            [ "$size" != "$last_size" ] && { last_size="$size"; moved="$SECONDS"; }
+            if [ $(( SECONDS - moved )) -ge "$WORK_STALL" ]; then
+                log "stalled: no output for $WORK_STALL s; stopping it"
+                kill_tree "$pid"; wait "$pid" 2>/dev/null
+                trap - INT TERM
+                [ "$SCREEN_MOTION" = 1 ] && printf '\033[1B\r\033[K\033[1A\r\033[K\033[?25h'
+                return 124
+            fi
+        fi
+        if [ "$SCREEN_MOTION" != 1 ]; then sleep 0.1; f=$(( f + 1 )); continue; fi
         if [ "$f" -ge "$next" ]; then
             show="$(brand_next)"
             next=$(( f + BRAND_EVERY ))
@@ -171,8 +190,27 @@ work() {
     done
     wait "$pid"; status=$?
     trap - INT TERM
-    printf '\033[1B\r\033[K\033[1A\r\033[K\033[?25h'
+    [ "$SCREEN_MOTION" = 1 ] && printf '\033[1B\r\033[K\033[1A\r\033[K\033[?25h'
     return "$status"
+}
+
+# progress_size: the log's size plus the size of any WORK_WATCH folders (KB).
+progress_size() {
+    local total d
+    total=$(( $(wc -c < "$SOS_LOG") / 1024 ))
+    for d in ${WORK_WATCH:-}; do
+        [ -d "$d" ] && total=$(( total + $(du -sk "$d" 2>/dev/null | awk '{ print $1 }') ))
+    done
+    echo "$total"
+}
+
+# kill_tree PID: stop a command and everything it started (Homebrew runs
+# helpers, and they run curl).
+kill_tree() {
+    local child
+    for child in $(pgrep -P "$1" 2>/dev/null); do kill_tree "$child"; done
+    kill "$1" 2>/dev/null
+    return 0
 }
 
 # ── One question ────────────────────────────────────────────────────────────
@@ -247,8 +285,7 @@ splash_hello() {
     printf '    '; rule '─' 28; printf ' %sv%s%s %s─%s\n\n\n' "$DIM" "$SOS_VERSION" "$RESET" "$DIM" "$RESET"
     pause 0.6
     printf '    %s\n' "$(copy splash.ready)"
-    wait_return "$(copy splash.return)"
-    cursor_show
+    pause 1.5                      # no Return here: the one Return is on the plan
     [ "$SCREEN_MOTION" = 1 ] && clear
     return 0
 }

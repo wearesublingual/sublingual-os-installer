@@ -6,7 +6,7 @@
 # What it does: downloads the installer at the same release tag (one archive,
 # with curl and tar, which every Mac has), unpacks it into ~/decks/.sos/sos/
 # (an older copy goes to the temporary folder), and runs `sos install`.
-# Everything else, and every word on screen, is in `sos`.
+# Everything else is in `sos`; every word on screen is in `copy.txt`.
 #
 # For testing:
 #   SOS_LOCAL=/path/to/installer   run from that folder, no download (the bench)
@@ -34,7 +34,7 @@ main() {
     url="${SOS_ARCHIVE_URL:-https://github.com/$SOS_REPO/archive/refs/tags/$SOS_TAG.tar.gz}"
     tmp="$(mktemp -d "${TMPDIR:-/tmp}/sos-bootstrap.XXXXXX")" || say_fail "no temporary folder"
 
-    curl --proto '=https,file' --tlsv1.2 -fsL --retry 3 "$url" -o "$tmp/sos.tar.gz" 2>/dev/null \
+    curl --proto '=https,file' --tlsv1.2 -fsL --retry 3 --speed-limit 1024 --speed-time 60 "$url" -o "$tmp/sos.tar.gz" 2>/dev/null \
         || say_fail "the download didn't finish"
     mkdir -p "$tmp/new" || say_fail "no temporary folder"
     tar -xzf "$tmp/sos.tar.gz" -C "$tmp/new" --strip-components 1 2>/dev/null \

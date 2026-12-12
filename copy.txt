@@ -3,20 +3,18 @@
 # Technical detail goes to the log, never here.
 
 # ── The name, the parts ──────────────────────────────────────────────────────
-name=sublingual-os
 work.lead=sublingual-os is {1}
 part.1=Part 1 · Installing Sublingual OS
-part.2=Part 2 · Setting up your deck
+part.2=Part 2 · Setting up your thinking system
 version=Sublingual OS Installer {1}
 
 # ── The splashes ───────────────────────────────────────────────────────────
 splash.wordmark=s u b l i n g u a l   o s
 splash.tagline=an operating system for your thinking
 splash.ready=Ready to install.
-splash.return=Press Return to begin.
 threshold.label=· threshold ·
 threshold.installed=Sublingual OS is installed.
-threshold.now=Now, your deck.
+threshold.now=Now, your thinking system.
 threshold.mark=sublingual os
 close.installed=Sublingual OS was installed in {1}.
 close.deck=Your deck: {1}
@@ -30,32 +28,68 @@ close.one_second=1 second
 stage.preflight.title=Checking this Mac
 stage.preflight.verb=noticing
 stage.preflight.detail=macOS, chip, space
-stage.preflight.done=This Mac is ready
+stage.preflight.done=This Mac is ready: macOS {1}, {2}, {3} GB free
+chip.apple=Apple chip
+chip.intel=Intel
+preflight.old_macos=This Mac runs macOS {1}. Sublingual OS needs macOS 14 (Sonoma) or later.
+preflight.old_macos.fix=Update macOS in System Settings → General → Software Update, then run this again.
+preflight.not_admin=This account ({1}) isn't an administrator of this Mac.
+preflight.not_admin.fix=Log in to an administrator account, or ask the Mac's owner to make this one an administrator, then run this again.
+preflight.space=This Mac has {1} GB free. The install needs about {2} GB.
+preflight.space.fix=Free some space (empty the Trash, move large files elsewhere), then run this again.
+preflight.managed=This Mac is managed by an organisation: company software looks after it.
+preflight.managed.fix=Company-managed Macs aren't supported yet. Use a personal Mac, or tell us and we'll help.
 
 stage.plan.title=The plan
-stage.plan.verb=arranging
-stage.plan.detail=two parts, three questions
-stage.plan.done=Ready
+plan.title=Here's the plan.
+plan.part1.time=est. 20 mins
+plan.part2.time=est. 5 mins
+plan.asks=I'll ask you for three things:
+plan.ask1=1. Your Mac password, once
+plan.ask2=2. Setup of Remote sessions
+plan.ask3=3. Your Sublingual key
+plan.return=Press Return to begin.
 
 stage.homebrew.title=Homebrew
 stage.homebrew.verb=settling in
-stage.homebrew.detail=downloading Homebrew
+stage.homebrew.detail=Homebrew and Apple's developer tools
 stage.homebrew.done=Homebrew is ready
+homebrew.already=Homebrew is already here
+homebrew.password_note=Next I'll ask for your Mac password, once. Nothing shows while you type; that's normal.
+homebrew.prompt=Your Mac password:
+homebrew.wrong_password=The Mac password wasn't accepted.
+homebrew.wrong_password.fix=Run this again, and type the password you use to log in to this Mac.
+homebrew.no_keyboard=The Mac password is needed, and no one is here to type it.
+homebrew.no_keyboard.fix=Run the installer in Terminal, where you can type.
+homebrew.failed=Homebrew didn't finish installing.
+homebrew.failed.fix=Check the internet connection, then run this again. The log has the details.
 
 stage.tools.title=Your tools
 stage.tools.verb=gathering
-stage.tools.detail=ffmpeg, pandoc, tesseract, the speech model
 stage.tools.done=Your tools are ready
+tools.detail.brew=ffmpeg, pandoc, tesseract and more
+tools.detail.claude=Claude Code
+tools.detail.markitdown=markitdown, for documents
+tools.detail.model=the speech model · 574 MB
+tools.failed=Some tools didn't finish installing.
+tools.stalled_retry=A download stalled; trying again.
+tools.stalled=Downloads kept stalling.
+tools.stalled.fix=Check the internet connection, then run this again. Everything already downloaded is kept.
+tools.failed.fix=Check the internet connection, then run this again. The log has the details.
+tools.model_bad=The speech model didn't download correctly.
+tools.model_bad.fix=Check the internet connection, then run this again.
+tools.not_answering={1} didn't answer after installing.
+tools.not_answering.fix=Run this again. If it happens twice, send us the log.
 
 stage.folders.title=Folders
-stage.folders.verb=arranging
-stage.folders.detail=your decks folder
 stage.folders.done=Your decks folder is ready
 
 stage.adapter.title=Your phone
 stage.adapter.verb=listening
 stage.adapter.detail=phone access
 stage.adapter.done=Phone access set
+adapter.question=Would you like to reach your Sublingual OS sessions from your phone, tablet or another computer? (For remote sessions to work, this Mac must stay on and awake.)
+adapter.question.note=This covers every Claude Code session on this Mac, and you can turn it off later.
 
 stage.app.title=The Claude app
 stage.app.verb=settling in
@@ -96,7 +130,6 @@ dry_run.done=Dry run: nothing was changed. The log: {1}
 option.unknown=Unknown option: {1}
 option.no_stage=No stage called "{1}". The stages: {2}
 option.not_yet=sos {1} is designed, but not in this version yet.
-ask.no_terminal=No one to ask here. {1}
 
 # ── The installation show: each shown once, then the screen rests ────────────
 brand=Think things into existence.
