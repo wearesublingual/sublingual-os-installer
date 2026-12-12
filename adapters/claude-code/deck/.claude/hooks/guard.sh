@@ -7,6 +7,7 @@
 #   - rewriting the deck's history (force push, --no-verify, pull, amend,
 #     rebase, reset)
 #   - throwing away unsaved work (checkout --, restore ., clean, branch -D)
+#   - forcing ignored files in (add -f): binaries never enter a deck's history
 #   - reading or editing where keys and passwords live
 #
 # Exit 0: go ahead (Claude Code's permission rules still apply).
@@ -92,6 +93,7 @@ check_segment() {
     sub="$1"; shift
     local history="this deck's history is never rewritten; add a new commit instead."
     local unsaved="that would throw away unsaved work; ask the operator first."
+    local ignored="files the deck's .gitignore leaves out (binaries) never enter its history; ingest the file as markdown instead, or ask the operator."
     case "$sub" in
         pull)   block "the deck is never pulled into; if a push is refused, tell the operator." ;;
         rebase) block "$history" ;;
@@ -106,6 +108,7 @@ check_segment() {
             checkout:--) block "$unsaved" ;;
             restore:.) block "$unsaved" ;;
             branch:-D) block "$unsaved" ;;
+            add:--force|stage:--force|add:-f*|stage:-f*|add:-[!-]*f*|stage:-[!-]*f*) block "$ignored" ;;
         esac
     done
     return 0

@@ -1,0 +1,103 @@
+# Sublingual OS deck: version the words, leave out the machine's files and binaries.
+# A Sublingual OS file: the installer writes it whole on every run, always
+# (the previous file is backed up to ~/decks/.sos/backups/ first).
+
+# macOS and editors
+.DS_Store
+**/.DS_Store
+.AppleDouble
+*.swp
+*~
+*.bak
+.vscode/
+.idea/
+
+# Obsidian: per-device settings and its own trash
+.obsidian/
+.trash/
+
+# Scratch space (.tmp/ is no longer used by ingest; kept as a check)
+.tmp/
+_assets/
+
+# Binaries: git holds the words; ingest turns documents into markdown
+# audio and video
+*.m4a
+*.mp3
+*.wav
+*.aac
+*.flac
+*.ogg
+*.mp4
+*.mov
+*.webm
+*.mkv
+*.avi
+# documents
+*.pdf
+*.doc
+*.docx
+*.xlsx
+*.xls
+*.pptx
+*.ppt
+*.key
+*.pages
+*.numbers
+*.epub
+# images
+*.png
+*.jpg
+*.jpeg
+*.gif
+*.webp
+*.heic
+*.svg
+*.tif
+*.tiff
+*.bmp
+*.ico
+# design files and fonts
+*.eps
+*.ai
+*.psd
+*.otf
+*.ttf
+*.woff
+*.woff2
+# archives, disk images, databases
+*.zip
+*.7z
+*.rar
+*.tar
+*.gz
+*.dmg
+*.bin
+*.sqlite
+*.db
+
+# Claude Code: the operator's own settings and local state
+.claude/settings.local.json
+.claude/scheduled_tasks.lock
+skills-lock.json
+
+# Sync tools
+*.sync-conflict-*
+.stversions/
+.stfolder/
+
+# Build files (from any prototype work in the deck)
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+node_modules/
+
+# Secrets
+.env
+.env.*
+
+# Logs and temporary files
+*.log
+*.tmp
+.cache
