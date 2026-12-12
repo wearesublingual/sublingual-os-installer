@@ -57,6 +57,8 @@ cmd_start() {
     running "$name" && { say "$name is already running"; return 0; }
     # tart run stays busy while the VM runs, so it goes to the background;
     # its own messages go to a log next to the VM list.
+    # Tart's default network. Turn any VPN off first: with one on, the VM's
+    # downloads from GitHub crawl at ~20 KB/s (found 12/12).
     nohup tart run "$name" --dir="$SHARE_NAME:$REPO:ro" >"/tmp/bench-$name.log" 2>&1 &
     say "… starting $name (its window will open)"
     local ip
