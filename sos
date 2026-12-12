@@ -362,14 +362,18 @@ stage_tools() {
     done
     log "Brewfile, missing:${missing:- nothing}"
     if [ -n "$missing" ]; then
-        # If nothing moves for 3 minutes (the log, Homebrew's downloads, its
-        # installed packages), a download has stalled: stop and run it again
-        # once (what's downloaded is kept).
-        local tries=0 status=124
-        while [ "$status" = 124 ] && [ "$tries" -lt 2 ]; do
+        # A download crawling (under 20 MB of progress in 2 minutes, counting
+        # the log, Homebrew's downloads and its installed packages) is usually
+        # one stuck connection: a fresh one is fast (found 12/12). Restart, up
+        # to twice (what's downloaded is kept). Then carry on patiently with no
+        # floor, so a slow connection still finishes; stop only after 2
+        # minutes of no progress at all (Shyam 12/12).
+        local tries=0 status=124 window floor
+        while [ "$status" = 124 ] && [ "$tries" -lt 4 ]; do
             tries=$(( tries + 1 ))
-            [ "$tries" = 2 ] && warn "$(copy tools.stalled_retry)"
-            WORK_STALL=180 WORK_WATCH="$(brew --cache) $(brew --cellar)" \
+            if [ "$tries" -le 3 ]; then window=120; floor=20480; else window=120; floor=1; fi
+            [ "$tries" -gt 1 ] && [ "$tries" -le 3 ] && warn "$(copy tools.stalled_retry)"
+            WORK_STALL=$window WORK_STALL_KB=$floor WORK_WATCH="$(brew --cache) $(brew --cellar)" \
                 work "$(copy stage.tools.verb)" "$(copy tools.detail.brew)" \
                 brew bundle install --file="$brewfile" --no-upgrade
             status=$?

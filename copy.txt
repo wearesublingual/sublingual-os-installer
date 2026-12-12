@@ -42,7 +42,7 @@ preflight.managed.fix=Company-managed Macs aren't supported yet. Use a personal 
 
 stage.plan.title=The plan
 plan.title=Here's the plan.
-plan.part1.time=est. 20 mins
+plan.part1.time=est. 15 mins
 plan.part2.time=est. 5 mins
 plan.asks=I'll ask you for three things:
 plan.ask1=1. Your Mac password, once
@@ -72,7 +72,7 @@ tools.detail.claude=Claude Code
 tools.detail.markitdown=markitdown, for documents
 tools.detail.model=the speech model · 574 MB
 tools.failed=Some tools didn't finish installing.
-tools.stalled_retry=A download stalled; trying again.
+tools.stalled_retry=A download was crawling; starting it again.
 tools.stalled=Downloads kept stalling.
 tools.stalled.fix=Check the internet connection, then run this again. Everything already downloaded is kept.
 tools.failed.fix=Check the internet connection, then run this again. The log has the details.
