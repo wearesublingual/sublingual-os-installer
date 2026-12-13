@@ -23,4 +23,4 @@ tests/check                         # includes: JSON valid, every mod loads in H
 
 `deploy` merges `settings.json` and `programs.json` over the live files (our keys win; the person's others stay) and copies everything else whole. `keys.json` is never shipped: it's Herdr's whole shortcut table; the mod's `upkeep.sh` adds our `⌘T` section to it. Backups go to `~/decks/.sos/backups/`. The deck is written to `config/mods/sublingual-os/config.json` on the Mac, never in this repository.
 
-The design, the technical reference on Herdr, the interface audit and the plan live in the sos-labs spec (`spec/04-projects/onboarding/06-experiments/install/app/herdr/`, `spec/06-spikes/2026-12-13 - Sublingual OS Desktop App (Herdr) - Development Plan.md`).
+The design, the technical reference on Herdr, the interface audit and the plan live in the sos-labs spec (`spec/04-projects/onboarding/06-experiments/install/app/herdr/`, `spec/09-releases/install-spike-plans/2026-12-13 - Sublingual OS Desktop App (Herdr) - Development Plan.md`).
