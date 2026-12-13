@@ -20,7 +20,7 @@
 set -u
 set -o pipefail
 
-SOS_VERSION="0.1.0"
+SOS_VERSION="0.1.1"
 SOS_HOME="${SOS_HOME:-$HOME/decks/.sos}"   # tests point this at a throwaway folder
 SOS_LOG="$SOS_HOME/install.log"
 SOS_TMP="${TMPDIR:-/tmp}"; SOS_TMP="${SOS_TMP%/}"   # the Mac's own temporary folder
@@ -242,8 +242,23 @@ stage_homebrew() {
         run "${CURL[@]}" \
             https://raw.githubusercontent.com/Homebrew/install/HEAD/install.sh -o "$script" \
             || abort network "$(copy homebrew.failed)" "$(copy fix.network_log)"
-        NONINTERACTIVE=1 work "$(copy stage.homebrew.verb)" "$(copy stage.homebrew.detail)" /bin/bash "$script" \
-            || abort network "$(copy homebrew.failed)" "$(copy fix.network_log)"
+        # The crawl rule, as in the tools stage (found 12/12: Homebrew's own
+        # Ruby crawled for 10 minutes on one stuck connection). Progress also
+        # counts what the network brings in: Apple's developer tools download
+        # where we can't watch, with the log silent. Homebrew's installer is
+        # safe to run again: it skips what it has done.
+        local tries=0 status=124 floor
+        while [ "$status" = 124 ] && [ "$tries" -lt 4 ]; do
+            tries=$(( tries + 1 ))
+            if [ "$tries" -le 3 ]; then floor=20480; else floor=1; fi
+            [ "$tries" -gt 1 ] && [ "$tries" -le 3 ] && warn "$(copy tools.stalled_retry)"
+            NONINTERACTIVE=1 WORK_STALL=$SOS_STALL WORK_STALL_KB=$floor WORK_NET=1 \
+                WORK_WATCH="$HOME/Library/Caches/Homebrew /opt/homebrew /usr/local/Homebrew" \
+                work "$(copy stage.homebrew.verb)" "$(copy stage.homebrew.detail)" /bin/bash "$script"
+            status=$?
+        done
+        [ "$status" = 124 ] && abort network "$(copy tools.stalled)" "$(copy tools.stalled.fix)"
+        [ "$status" = 0 ] || abort network "$(copy homebrew.failed)" "$(copy fix.network_log)"
         rm -f "$script"
         brew="$(brew_path)" || abort unknown "$(copy homebrew.failed)" "$(copy fix.network_log)"
         ok "$(copy stage.homebrew.done)"

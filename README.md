@@ -7,14 +7,14 @@ One line to set up Sublingual OS on a Mac: the tools, Claude Code and the Claude
 Open Terminal (Applications → Utilities → Terminal), paste this line, and press Return:
 
 ```
-/bin/bash -c "$(curl -fsSL https://raw.githubusercontent.com/wearesublingual/sublingual-os-installer/v0.1.0/install.sh)"
+/bin/bash -c "$(curl -fsSL https://raw.githubusercontent.com/wearesublingual/sublingual-os-installer/v0.1.1/install.sh)"
 ```
 
 It takes about 15 minutes, most of it downloading. It asks for three things: your computer password (once), whether you want remote sessions, and your Sublingual key.
 
 **Have ready:** a Mac with macOS 14 (Sonoma) or later and about 10 GB free; an administrator account and its password; a paid Claude plan; your Sublingual key; the Mac plugged in and on the internet. Company-managed Macs aren't supported yet.
 
-**Read it before you run it.** [`install.sh`](install.sh) is short: it downloads this release (`v0.1.0`) into `~/decks/.sos/sos/` and runs [`sos`](sos), the installer itself. Every word it shows is in [`copy.txt`](copy.txt). Running it again is always safe: it checks each step and skips what's done.
+**Read it before you run it.** [`install.sh`](install.sh) is short: it downloads this release (`v0.1.1`) into `~/decks/.sos/sos/` and runs [`sos`](sos), the installer itself. Every word it shows is in [`copy.txt`](copy.txt). Running it again is always safe: it checks each step and skips what's done.
 
 ## What it changes on your computer
 
@@ -31,7 +31,7 @@ Nothing else: no power settings, no other apps.
 ## See what it would do
 
 ```
-curl -fsSL https://raw.githubusercontent.com/wearesublingual/sublingual-os-installer/v0.1.0/install.sh -o install.sh
+curl -fsSL https://raw.githubusercontent.com/wearesublingual/sublingual-os-installer/v0.1.1/install.sh -o install.sh
 /bin/bash install.sh --dry-run
 ```
 

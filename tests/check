@@ -5,7 +5,8 @@
 #   1. shellcheck on every shell file in the repository
 #   2. copy.txt against the code, both ways (no unused words, none missing)
 #   3. the guard's cases (blocked and allowed)
-#   4. the stall rule, scaled down (a trickle is caught, a steady flow isn't)
+#   4. the stall rule, scaled down (a trickle is caught, a steady flow isn't),
+#      and the network counter the Homebrew stage adds
 #   5. a dry run changes nothing
 #   6. the preflight's stops (old macOS, managed, too little space) and a pass
 #
@@ -63,6 +64,7 @@ sos_in "WORK_STALL=2 WORK_STALL_KB=100 WORK_WATCH=$T/w work t trickle bash -c 'f
 rc=$?; check "a trickle under the floor is a stall" "$(( rc == 124 ? 0 : 1 ))"
 sos_in "WORK_STALL=2 WORK_STALL_KB=100 WORK_WATCH=$T/w work t steady bash -c 'for i in 1 2 3 4; do head -c 200000 /dev/urandom >> $T/w/b; sleep 1; done'" >/dev/null
 check "a steady flow is left alone" $?
+n="$(sos_in "net_kb")"; case "$n" in ''|*[!0-9]*) rc=1 ;; *) rc=0 ;; esac; check "the network counter reads a number ($n)" "$rc"
 
 echo "5. a dry run"
 HOME="$T/dry" SOS_HOME="$T/dry/decks/.sos" /bin/bash sos install --dry-run >/dev/null 2>&1 </dev/null

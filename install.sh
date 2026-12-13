@@ -1,7 +1,7 @@
 #!/bin/bash
 # Sublingual OS Installer: the bootstrap. Read it before you run it.
 #
-#   /bin/bash -c "$(curl -fsSL https://raw.githubusercontent.com/wearesublingual/sublingual-os-installer/v0.1.0/install.sh)"
+#   /bin/bash -c "$(curl -fsSL https://raw.githubusercontent.com/wearesublingual/sublingual-os-installer/v0.1.1/install.sh)"
 #
 # What it does: downloads the installer at the same release tag (one archive,
 # with curl and tar, which every Mac has), unpacks it into ~/decks/.sos/sos/
@@ -15,7 +15,7 @@
 set -u
 set -o pipefail
 
-SOS_TAG="v0.1.0"
+SOS_TAG="v0.1.1"
 SOS_REPO="wearesublingual/sublingual-os-installer"
 
 # The bootstrap's only words: it speaks before the copy file has arrived.

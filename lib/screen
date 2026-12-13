@@ -198,14 +198,25 @@ work() {
     return "$status"
 }
 
-# progress_size: the log's size plus the size of any WORK_WATCH folders (KB).
+# progress_size: the log's size plus the size of any WORK_WATCH folders (KB),
+# plus, with WORK_NET=1, what the computer has received from the network
+# (downloads that land where we can't watch: Apple's developer tools).
 progress_size() {
     local total d
     total=$(( $(wc -c < "$SOS_LOG") / 1024 ))
     for d in ${WORK_WATCH:-}; do
         [ -d "$d" ] && total=$(( total + $(du -sk "$d" 2>/dev/null | awk '{ print $1 }') ))
     done
+    [ "${WORK_NET:-0}" = 1 ] && total=$(( total + $(net_kb) ))
     echo "$total"
+}
+
+# net_kb: KB received so far on the network connection in use (0 if unknown).
+net_kb() {
+    local i kb
+    i="$(route -n get default 2>/dev/null | awk '/interface:/ { print $2 }')"
+    kb="$(netstat -ib -I "${i:-none}" 2>/dev/null | awk 'NR == 2 { printf "%d", $7 / 1024 }')"
+    echo "${kb:-0}"
 }
 
 # kill_tree PID: stop a command and everything it started (Homebrew runs
