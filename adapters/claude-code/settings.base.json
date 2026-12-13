@@ -104,18 +104,7 @@
     ]
   },
   "sandbox": {
-    "enabled": true,
-    "allowUnsandboxedCommands": false,
-    "network": {
-      "allowedDomains": [
-        "forge.wearesublingual.co"
-      ]
-    },
-    "filesystem": {
-      "allowWrite": [
-        "~/.Trash"
-      ]
-    }
+    "enabled": false
   },
   "hooks": {
     "PreToolUse": [

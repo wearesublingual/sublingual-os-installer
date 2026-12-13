@@ -20,7 +20,7 @@
 set -u
 set -o pipefail
 
-SOS_VERSION="0.1.2"
+SOS_VERSION="0.1.3"
 SOS_HOME="${SOS_HOME:-$HOME/decks/.sos}"   # tests point this at a throwaway folder
 SOS_LOG="$SOS_HOME/install.log"
 SOS_TMP="${TMPDIR:-/tmp}"; SOS_TMP="${SOS_TMP%/}"   # the Mac's own temporary folder
@@ -801,7 +801,7 @@ install_commit() { # DECK_DIR NAME OPERATOR_CHANGES(yes/no)
 
 # settings_ok DECK_DIR: Claude Code's own check (no sign-in, no model) finds
 # nothing wrong with the deck's settings. A broken file would silently switch
-# off the sandbox, the guard and every rule.
+# off the guard and every rule.
 settings_ok() {
     local doctor invalid
     doctor="$(cd "$1" && claude doctor </dev/null 2>&1)"
