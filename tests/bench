@@ -9,6 +9,8 @@
 #   tests/bench watch test-1 [CMD]    run CMD (default: the installer) in Terminal
 #                                     inside the VM's window, to watch it live
 #   tests/bench save test-1 after-homebrew   keep its current state as a checkpoint
+#   tests/bench keep test-1 after-homebrew   save it as a checkpoint, then delete the copy
+#                                     (only once the checkpoint is confirmed)
 #   tests/bench new test-2 after-homebrew    start a later test from that checkpoint
 #   tests/bench stop test-1           shut it down
 #   tests/bench delete test-1         throw it away
@@ -94,7 +96,10 @@ cmd_watch() {
     need_name "${1:-}"
     local name="$1"; shift
     running "$name" || fail "$name isn't running (tests/bench start $name)"
-    local remote="${*:-cd \"/Volumes/My Shared Files/$SHARE_NAME\" \&\& ./sos install}"
+    # The installer by its full path (it finds its files from there): no cd and
+    # no && to survive the quoting below (12/13: an escaped && was written
+    # literally, so the installer never started).
+    local remote="${*:-\"/Volumes/My Shared Files/$SHARE_NAME/sos\" install}"
     # Inside the VM: a .command file, which macOS opens in its own Terminal,
     # on the VM's screen, so a person watching its window sees the run.
     cmd_ssh "$name" "printf '%s\\n' '#!/bin/bash' 'clear' '$remote' 'printf \"\\n(finished; this window can close)\\n\"' > /tmp/bench-watch.command && chmod +x /tmp/bench-watch.command && open /tmp/bench-watch.command" \
@@ -117,6 +122,18 @@ cmd_save() {
     running "$name" && cmd_stop "$name"
     tart clone "$name" "$checkpoint" || fail "couldn't save $checkpoint"
     say "✓ saved $name as $checkpoint"
+}
+
+# keep NAME CHECKPOINT: save the copy as a checkpoint, then delete the copy,
+# but only once the checkpoint is confirmed on the bench. One command, so a
+# refused or failed save can never be followed by the delete (12/13: a refused
+# save chained by hand to a delete lost the copy).
+cmd_keep() {
+    need_name "${1:-}"
+    local name="$1" checkpoint="${2:-}"
+    ( cmd_save "$name" "$checkpoint" ) || fail "$checkpoint wasn't saved; $name is kept"
+    exists "$checkpoint" || fail "$checkpoint isn't on the bench; $name is kept"
+    cmd_delete "$name"
 }
 
 cmd_delete() {
@@ -144,9 +161,10 @@ main() {
         watch)  cmd_watch "$@" ;;
         stop)   cmd_stop "$@" ;;
         save)   cmd_save "$@" ;;
+        keep)   cmd_keep "$@" ;;
         delete) cmd_delete "$@" ;;
         list)   cmd_list ;;
-        *)      sed -n '2,22p' "$0" | sed 's/^# \{0,1\}//' ;;
+        *)      sed -n '2,23p' "$0" | sed 's/^# \{0,1\}//' ;;
     esac
 }
 
