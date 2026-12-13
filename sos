@@ -20,7 +20,7 @@
 set -u
 set -o pipefail
 
-SOS_VERSION="0.1.1"
+SOS_VERSION="0.1.2"
 SOS_HOME="${SOS_HOME:-$HOME/decks/.sos}"   # tests point this at a throwaway folder
 SOS_LOG="$SOS_HOME/install.log"
 SOS_TMP="${TMPDIR:-/tmp}"; SOS_TMP="${SOS_TMP%/}"   # the Mac's own temporary folder
@@ -43,6 +43,14 @@ SOS_IDENTITY_EMAIL="noreply@wearesublingual.co"
 SOS_PLUGINS="document-skills@anthropic-agent-skills skill-creator@claude-plugins-official"
 SOS_MODEL_URL="https://huggingface.co/ggerganov/whisper.cpp/resolve/5359861c739e955e79d9a303bcbc70fb988958b1/ggml-large-v3-turbo-q5_0.bin"
 SOS_MODEL_SHA="394221709cd5ad1f40c46e6031ca61bce88931e6e088c188294c6d5a55ffa7e2"
+# The Sublingual OS desktop app: Herdr, renamed, wearing our files (app/herdr/).
+# Herdr's latest (no pinning, Shyam 12/13), checked by its signature: Herdr,
+# Inc.'s identity and team. Downloaded with curl, macOS never checks it itself.
+SOS_HERDR_FILES="$SOS_DIR/app/herdr/config"
+SOS_HERDR_HOME="$HOME/.config/herdr-app"
+SOS_HERDR_APP="/Applications/Sublingual OS.app"   # for every user, beside the Claude app (Shyam 12/13)
+SOS_HERDR_RELEASES="https://releases.herdr.dev"
+SOS_HERDR_SIGNED='identifier "dev.herdr.app" and anchor apple generic and certificate leaf[subject.OU] = "2W9652Q7QR"'
 
 # Every download we make gives up if it stalls (under 1 KB/s for a minute),
 # and curl's own retries fetch it again. CURL_API answers with the HTTP code
@@ -68,7 +76,7 @@ screen_init
 
 # ── The stages, in order ────────────────────────────────────────────────────
 
-STAGE_NAMES="preflight plan homebrew tools folders adapter app key skills decks check"
+STAGE_NAMES="preflight plan homebrew tools folders adapter app desktop key skills decks check"
 
 # shellcheck disable=SC2086  # splitting the list into words is the point
 stage_count() { set -- $STAGE_NAMES; echo $#; }
@@ -77,7 +85,7 @@ part_of() {
     case "$1" in
         preflight|plan|homebrew|tools|folders) echo "base" ;;
         adapter) echo "adapter" ;;
-        app)     echo "app" ;;
+        app|desktop) echo "app" ;;
         *)       echo "deck" ;;
     esac
 }
@@ -123,12 +131,12 @@ abort() {
 
 # preflight_gather FILE: what this Mac is, as key=value lines. Reads only; never
 # calls git or python3 (on a new Mac they are stubs that open Apple's dialog).
-# SOS_TEST_MACOS and SOS_TEST_ENROLLMENT stand in for a Mac the bench can't be.
+# SOS_TEST_MACOS, SOS_TEST_ARCH and SOS_TEST_ENROLLMENT stand in for a Mac the bench can't be.
 preflight_gather() {
     {
         printf 'macos=%s\n' "${SOS_TEST_MACOS:-$(sw_vers -productVersion)}"
-        printf 'arch=%s\n' "$(uname -m)"
-        printf 'translated=%s\n' "$(sysctl -n sysctl.proc_translated 2>/dev/null || echo 0)"
+        printf 'arch=%s\n' "${SOS_TEST_ARCH:-$(uname -m)}"
+        if [ -n "${SOS_TEST_ARCH:-}" ]; then printf 'translated=0\n'; else printf 'translated=%s\n' "$(sysctl -n sysctl.proc_translated 2>/dev/null || echo 0)"; fi
         case " $(id -Gn) " in *" admin "*) printf 'admin=yes\n' ;; *) printf 'admin=no\n' ;; esac
         # The disk the home folder is on (the startup disk if that can't be read).
         printf 'free_gb=%s\n' "$( { df -k "$HOME" 2>/dev/null || df -k /; } | awk 'NR == 2 { printf "%d", $4 / 1048576 }')"
@@ -145,7 +153,7 @@ preflight_gather() {
 }
 
 stage_preflight() {
-    local facts macos major chip free
+    local facts macos major free
     facts="$(mktemp "$SOS_TMP/sos-preflight.XXXXXX")"
     # Reading the Mac changes nothing, so it runs in a dry run too.
     DRY_RUN=0 work "$(copy stage.preflight.verb)" "$(copy stage.preflight.detail)" preflight_gather "$facts" \
@@ -156,6 +164,10 @@ stage_preflight() {
     macos="$(get macos)"; major="${macos%%.*}"
     [ "$major" -ge 14 ] 2>/dev/null \
         || abort macos "$(copy preflight.old_macos "$macos")" "$(copy preflight.old_macos.fix)"
+    # Apple silicon only (the desktop app ships nothing else for Mac). Under
+    # Rosetta, uname says x86_64 but the chip is Apple's.
+    { [ "$(get arch)" = arm64 ] || [ "$(get translated)" = 1 ]; } \
+        || abort chip "$(copy preflight.intel)" "$(copy preflight.intel.fix)"
     [ "$(get managed)" = no ] \
         || abort managed "$(copy preflight.managed)" "$(copy preflight.managed.fix)"
     [ "$(get admin)" = yes ] \
@@ -164,9 +176,8 @@ stage_preflight() {
     [ "$free" -ge "$SOS_MIN_FREE_GB" ] \
         || abort space "$(copy preflight.space "$free" "$SOS_MIN_FREE_GB")" "$(copy preflight.space.fix)"
 
-    if [ "$(get arch)" = arm64 ] || [ "$(get translated)" = 1 ]; then chip="$(copy chip.apple)"; else chip="$(copy chip.intel)"; fi
     rm -f "$facts"
-    ok "$(copy stage.preflight.done "$macos" "$chip" "$free")"
+    ok "$(copy stage.preflight.done "$macos" "$(copy chip.apple)" "$free")"
 }
 
 # The plan: the two parts with rough times, the three things we'll ask for,
@@ -483,6 +494,106 @@ stage_app() {
     ok "$(copy stage.app.done)"
 }
 
+# ── The Sublingual OS app (Herdr) ───────────────────────────────────────────
+
+# herdr_genuine APP: sealed by Herdr, Inc. and unchanged. Not --strict: that
+# form refuses our custom icon; this one still refuses any changed file.
+herdr_genuine() { codesign --verify --deep -R="$SOS_HERDR_SIGNED" "$1" >/dev/null 2>&1; }
+
+# herdr_files: our Herdr settings, themes, layout and mods, written whole every
+# run (Shyam 12/13: Herdr's folder is ours). Never keys.json (Herdr's whole
+# shortcut table; the mod's upkeep adds our ⌘T to it). Herdr's own files in a
+# mod folder and the deck's config.json are left alone.
+herdr_files() {
+    local mod name
+    mkdir -p "$SOS_HERDR_HOME/themes" "$SOS_HERDR_HOME/layouts" "$SOS_HERDR_HOME/mods" || return 1
+    cp "$SOS_HERDR_FILES/settings.json" "$SOS_HERDR_FILES/programs.json" "$SOS_HERDR_HOME/" || return 1
+    cp "$SOS_HERDR_FILES"/themes/*.json "$SOS_HERDR_HOME/themes/" || return 1
+    cp "$SOS_HERDR_FILES"/layouts/*.json "$SOS_HERDR_HOME/layouts/" || return 1
+    for mod in "$SOS_HERDR_FILES"/mods/*/; do
+        name="$(basename "$mod")"
+        rsync -a --delete --exclude config.json --exclude gpui-kit.d.ts --exclude herdr.d.ts \
+            --exclude jsconfig.json "$mod" "$SOS_HERDR_HOME/mods/$name/" || return 1
+    done
+    # Before Herdr's first launch: our layout, no welcome, no Files or Changes.
+    # Without it Herdr opens its own layout and our mod never runs (bench 12/13).
+    # After the first launch the file is Herdr's: never touched again.
+    if [ ! -f "$SOS_HERDR_HOME/shared.json" ]; then
+        printf '{"layout":"sublingual-os","frame.welcomed":"skipped","workspace.panels":[]}\n' \
+            > "$SOS_HERDR_HOME/shared.json" || return 1
+    fi
+}
+
+# herdr_app: Herdr's latest app, checked whole (its checksum) and genuine (its
+# signature), into Applications (for every user), renamed.
+herdr_app() {
+    local manifest url sha dir
+    manifest="$("${CURL[@]}" "$SOS_HERDR_RELEASES/app/latest.json")" || return 1
+    url="$(jq -r '.targets["macos-aarch64"].url // empty' <<< "$manifest")"
+    sha="$(jq -r '.targets["macos-aarch64"].sha256 // empty' <<< "$manifest")"
+    [ -n "$url" ] && [ -n "$sha" ] || return 1
+    log "Herdr $(jq -r .version <<< "$manifest"): $url"
+    dir="$(mktemp -d "$SOS_TMP/sos-herdr.XXXXXX")"
+    "${CURL[@]}" "$url" -o "$dir/app.tar.gz" || { rm -rf "$dir"; return 1; }
+    if [ "$(shasum -a 256 "$dir/app.tar.gz" | awk '{ print $1 }')" != "$sha" ]; then
+        log "the download is damaged (checksum)"; rm -rf "$dir"; return 1
+    fi
+    tar -xzf "$dir/app.tar.gz" -C "$dir" || { rm -rf "$dir"; return 1; }
+    if ! herdr_genuine "$dir/Herdr.app"; then
+        log "the download isn't signed by Herdr, Inc."; rm -rf "$dir"; return 3
+    fi
+    mkdir -p "$(dirname "$SOS_HERDR_APP")" && mv "$dir/Herdr.app" "$SOS_HERDR_APP"
+    local status=$?
+    rm -rf "$dir"
+    return "$status"
+}
+
+stage_desktop() {
+    local script status installed=new
+    # 1. Herdr's background service (it runs every terminal), by Herdr's own
+    #    installer, which checks its download and Herdr's signature. Only if
+    #    missing: the app keeps it current.
+    if [ ! -x "$HOME/.local/bin/herdr-core" ]; then
+        script="$(mktemp "$SOS_TMP/herdr-core-install.XXXXXX")"
+        run "${CURL[@]}" "$SOS_HERDR_RELEASES/core/install.sh" -o "$script" \
+            || abort network "$(copy desktop.failed)" "$(copy fix.network_log)"
+        work "$(copy stage.desktop.verb)" "$(copy stage.desktop.detail)" /bin/sh "$script" \
+            || abort network "$(copy desktop.failed)" "$(copy fix.network_log)"
+        rm -f "$script"
+        record_installed herdr-core
+    fi
+    "$HOME/.local/bin/herdr-core" --version >> "$SOS_LOG" 2>&1 \
+        || abort unknown "$(copy desktop.failed)" "$(copy fix.retry)"
+
+    # 2. The app, only if it isn't there (it looks after itself once it is).
+    if [ -d "$SOS_HERDR_APP" ]; then
+        log "the Sublingual OS app is already in $(dirname "$SOS_HERDR_APP")"
+        herdr_genuine "$SOS_HERDR_APP" || abort genuine "$(copy desktop.not_genuine)" "$(copy desktop.not_genuine.fix)"
+        installed=already
+    else
+        # 26 MB; our curl settings give up on a stalled download by themselves.
+        work "$(copy stage.desktop.verb)" "$(copy stage.desktop.detail)" herdr_app
+        status=$?
+        [ "$status" = 3 ] && abort genuine "$(copy desktop.not_genuine)" "$(copy desktop.not_genuine.fix)"
+        [ "$status" = 0 ] || abort network "$(copy desktop.failed)" "$(copy fix.network_log)"
+        record_installed sublingual-os-app
+    fi
+
+    # 3. Our files, then the icon and Herdr's command link (the mod repeats
+    #    this each time the app opens: Herdr's updates drop the icon).
+    herdr_files || abort permission "$(copy desktop.failed)" "$(copy fix.retry)"
+    log "our Herdr files written to $SOS_HERDR_HOME"
+    run /bin/bash "$SOS_HERDR_HOME/mods/sublingual-os/upkeep.sh" \
+        || abort unknown "$(copy desktop.failed)" "$(copy fix.retry)"
+    if [ "$installed" = already ]; then ok "$(copy desktop.already)"; else ok "$(copy stage.desktop.done)"; fi
+}
+
+# herdr_deck DECK_DIR: point the app at the operator's deck (one deck per
+# operator, Shyam 12/13).
+herdr_deck() {
+    jq -n --arg deck "$1" '{deck: $deck}' > "$SOS_HERDR_HOME/mods/sublingual-os/config.json"
+}
+
 # ── Part 2 · The key ────────────────────────────────────────────────────────
 
 
@@ -736,6 +847,8 @@ stage_decks() {
         set_author "$dir"
         [ -n "${SOS_ANSWERS:-}" ] && printf 'deck=%s\n' "$name" >> "$SOS_ANSWERS"
         prepare_deck "$dir" "$name"
+        herdr_deck "$dir" || abort permission "$(copy desktop.failed)" "$(copy fix.retry)"
+        log "the Sublingual OS app opens on $dir"
     done
 }
 
@@ -745,7 +858,7 @@ stage_decks() {
 # tools, each deck's settings (Claude Code's own check), each deck backed up
 # to the forge. Then the record's third fact: this installer's version.
 stage_check() {
-    local name dir here there
+    local name dir here there deck
     tools_answer
     # shellcheck disable=SC2013  # deck names are single words ending in -deck
     for name in $(answer deck); do
@@ -756,6 +869,13 @@ stage_check() {
         if [ "$here" = "$there" ]; then log "$name: backed up ($here)"
         else log "$name: here $here, on the forge ${there:-unknown}"; warn "$(copy check.not_backed_up "$name")"; fi
     done
+    # The Sublingual OS app: the background service answers, the app is there
+    # and genuine, and it knows a deck that exists.
+    deck="$(jq -r '.deck // empty' "$SOS_HERDR_HOME/mods/sublingual-os/config.json" 2>/dev/null)"
+    "$HOME/.local/bin/herdr-core" --version >/dev/null 2>&1 && [ -d "$SOS_HERDR_APP" ] \
+        && herdr_genuine "$SOS_HERDR_APP" && [ -n "$deck" ] && [ -d "$deck" ] \
+        || abort unknown "$(copy desktop.failed)" "$(copy fix.retry)"
+    log "the Sublingual OS app: in place, genuine, opens on $deck"
     record_set installer_version "$SOS_VERSION"
     ok "$(copy stage.check.done)"
 }

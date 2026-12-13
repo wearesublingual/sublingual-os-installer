@@ -6,5 +6,6 @@
   "font_weight": 400,
   "font_size": 16,
   "terminal_line_height": 1.1,
-  "telemetry": false
+  "telemetry": false,
+  "updates": "off"
 }

@@ -1,26 +1,27 @@
 # Sublingual OS Installer
 
-One line to set up Sublingual OS on a Mac: the tools, Claude Code and the Claude desktop app, and your thinking system (your key, the skills, your deck, set up for Sublingual OS). It ends with "Installation complete. Open Claude Code to continue."
+One line to set up Sublingual OS on a Mac: the tools, Claude Code, the Claude desktop app and the Sublingual OS app, and your thinking system (your key, the skills, your deck, set up for Sublingual OS). It ends with "Installation complete. Open Sublingual OS to continue."
 
 ## Install
 
 Open Terminal (Applications → Utilities → Terminal), paste this line, and press Return:
 
 ```
-/bin/bash -c "$(curl -fsSL https://raw.githubusercontent.com/wearesublingual/sublingual-os-installer/v0.1.1/install.sh)"
+/bin/bash -c "$(curl -fsSL https://raw.githubusercontent.com/wearesublingual/sublingual-os-installer/v0.1.2/install.sh)"
 ```
 
 It takes about 15 minutes, most of it downloading. It asks for three things: your computer password (once), whether you want remote sessions, and your Sublingual key.
 
-**Have ready:** a Mac with macOS 14 (Sonoma) or later and about 10 GB free; an administrator account and its password; a paid Claude plan; your Sublingual key; the Mac plugged in and on the internet. Company-managed Macs aren't supported yet.
+**Have ready:** a Mac with Apple silicon (M1 or later) and macOS 14 (Sonoma) or later and about 10 GB free; an administrator account and its password; a paid Claude plan; your Sublingual key; the Mac plugged in and on the internet. Company-managed Macs aren't supported yet.
 
-**Read it before you run it.** [`install.sh`](install.sh) is short: it downloads this release (`v0.1.1`) into `~/decks/.sos/sos/` and runs [`sos`](sos), the installer itself. Every word it shows is in [`copy.txt`](copy.txt). Running it again is always safe: it checks each step and skips what's done.
+**Read it before you run it.** [`install.sh`](install.sh) is short: it downloads this release (`v0.1.2`) into `~/decks/.sos/sos/` and runs [`sos`](sos), the installer itself. Every word it shows is in [`copy.txt`](copy.txt). Running it again is always safe: it checks each step and skips what's done.
 
 ## What it changes on your computer
 
 - **Homebrew,** if it isn't there (Apple's command-line tools come with it), and one line in `~/.zprofile` so new Terminal windows find it.
 - **The tools in [`base/mac/Brewfile`](base/mac/Brewfile),** only those missing; **Claude Code** by Anthropic's own installer; **markitdown**; a speech model (574 MB, checked by its fingerprint).
 - **The Claude desktop app,** only if it isn't in Applications.
+- **The Sublingual OS app,** in Applications (for every user, beside the Claude app), only if it isn't there: [Herdr](https://herdr.dev), renamed and wearing Sublingual OS's look ([`app/herdr/`](app/herdr/)), checked as signed by Herdr. With it, Herdr's background service (in `~/.local/bin` and `~/.local/share/herdr-core/`) and Herdr's settings folder, `~/.config/herdr-app/`, set up for Sublingual OS.
 - **`~/decks/`**, with your deck in it, and **`~/decks/.sos/`** (the installer, the skills, the speech model, the log and a short record of what it installed).
 - **Your Sublingual key,** in the Mac's keychain (never in a file or the log).
 - **Remote sessions,** only if you say yes: one setting in `~/.claude/settings.json`, backed up first.
@@ -31,7 +32,7 @@ Nothing else: no power settings, no other apps.
 ## See what it would do
 
 ```
-curl -fsSL https://raw.githubusercontent.com/wearesublingual/sublingual-os-installer/v0.1.1/install.sh -o install.sh
+curl -fsSL https://raw.githubusercontent.com/wearesublingual/sublingual-os-installer/v0.1.2/install.sh -o install.sh
 /bin/bash install.sh --dry-run
 ```
 
@@ -53,7 +54,7 @@ It checks your computer and shows the plan, then stops. The only change is the i
 tests/check
 ```
 
-About ten seconds, on this Mac, nothing changed: shellcheck on every shell file, `copy.txt` against the code both ways, the guard's cases, the stall rule, a dry run, and the preflight's stops. The installer is written for the bash every Mac ships (3.2, `#!/bin/bash`): a shellcheck warning is fixed, not silenced; if one truly doesn't apply, disable it on that line with a comment saying why.
+About ten seconds, on this Mac, nothing changed (the whole run gets a throwaway home folder; only Herdr's mod checker and the installed app are read from the real one): shellcheck on every shell file, `copy.txt` against the code both ways, the guard's cases, the stall rule, a dry run, the preflight's stops, and the Sublingual OS app's files and signature check. The installer is written for the bash every Mac ships (3.2, `#!/bin/bash`): a shellcheck warning is fixed, not silenced; if one truly doesn't apply, disable it on that line with a comment saying why.
 
 Every word the installer shows is in `copy.txt`; technical detail goes to the log (`~/decks/.sos/install.log`).
 
@@ -68,8 +69,9 @@ tests/bench ssh test-1
 tests/bench delete test-1
 ```
 
-Inside a running copy, this repository is shared read-only at `"/Volumes/My Shared Files/installer"`. `tests/bench` on its own shows every command, including checkpoints (`save`) that let later tests skip the long installs (`after-homebrew`, `after-tools`).
+Inside a running copy, this repository is shared read-only at `"/Volumes/My Shared Files/installer"`. `tests/bench` on its own shows every command, including checkpoints (`save`) that let later tests skip the long installs (`after-homebrew`, `after-tools`, and `after-app`: everything up to the Sublingual OS app, for testing it in about a minute).
 
+- **Save a copy as a checkpoint with `tests/bench keep test-1 after-<stage>`:** it saves, confirms the checkpoint is on the bench, and only then deletes the copy. Never chain `save` and `delete` by hand.
 - `tests/bench ssh test-1 CMD` runs a command inside (no password to type); `tests/bench watch test-1` runs the installer in Terminal inside the copy's window, to watch it.
 - `tests/drive` answers the installer like a person (the plan's Return, the phone question, the password, the key from a file); run it inside a copy.
 - **Turn any VPN off first:** with one on, the copy's downloads from GitHub crawl.

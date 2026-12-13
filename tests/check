@@ -9,7 +9,8 @@
 #      and the network counter the Homebrew stage adds
 #   5. a dry run changes nothing
 #   6. the preflight's stops (old macOS, managed, too little space) and a pass
-#   7. the Herdr app: its JSON is valid, each of its mods loads in Herdr
+#   7. the Herdr app: its JSON is valid; the installer writes our files (never
+#      keys.json; shared.json only if absent); the signature check; each mod loads
 #
 # Everything runs in a throwaway folder; nothing on this Mac changes.
 # Full installs are tested on the bench (tests/bench, tests/drive).
@@ -21,6 +22,13 @@ REPO="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$REPO" || exit 1
 T="$(mktemp -d "${TMPDIR:-/tmp}/sos-check.XXXXXX")"
 trap 'rm -rf "$T"' EXIT
+# The whole run gets a throwaway home, so no line here (even a careless one)
+# can reach this Mac's real files (12/13: a line that would have run the mod's
+# upkeep on the real app was caught before it ran). Only two things read the
+# real setup, by name and read-only: Herdr's mod checker and the installed app.
+REAL_HOME="$HOME"
+export HOME="$T/home"
+mkdir -p "$HOME"
 pass=0; fail=0
 check() { # NAME RESULT(0 = pass)
     if [ "$2" = 0 ]; then pass=$((pass + 1)); else fail=$((fail + 1)); printf '  ✗ %s\n' "$1"; fi
@@ -77,15 +85,40 @@ grep -q "Your computer is ready" <<< "$(pf env)"; check "this Mac passes" $?
 grep -q "needs macOS 14" <<< "$(pf env SOS_TEST_MACOS=13.6)"; check "old macOS stops" $?
 grep -q "managed by an organisation" <<< "$(pf env SOS_TEST_ENROLLMENT="MDM enrollment: Yes")"; check "a managed Mac stops" $?
 grep -q "The install needs about" <<< "$(pf env SOS_MIN_FREE_GB=99999)"; check "too little space stops" $?
+grep -q "needs a Mac with Apple silicon" <<< "$(pf env SOS_TEST_ARCH=x86_64)"; check "an Intel Mac stops" $?
+grep -q "Your computer is ready" <<< "$(pf env SOS_TEST_ARCH=arm64)"; check "an Apple silicon Mac passes" $?
 
 echo "7. the Herdr app"
 while IFS= read -r f; do
     jq -e . "$f" >/dev/null 2>&1; check "valid JSON: $f" $?
 done < <(find app/herdr/config -name '*.json')
+# The installer writes our files into a throwaway home: they match the
+# repository, never keys.json, and shared.json is seeded only when absent.
+h="$T/herdr-home/.config/herdr-app"
+sos_in "HOME=$T/herdr-home; SOS_HERDR_HOME=$h; herdr_files" >/dev/null 2>&1; check "our Herdr files are written" $?
+diff -q "$h/settings.json" app/herdr/config/settings.json >/dev/null && diff -rq "$h/mods/sublingual-os/main.js" app/herdr/config/mods/sublingual-os/main.js >/dev/null
+check "they match the repository" $?
+[ ! -e "$h/keys.json" ]; check "keys.json is never written" $?
+grep -q '"layout":"sublingual-os"' "$h/shared.json" 2>/dev/null; check "shared.json is seeded" $?
+printf '{"layout":"main"}\n' > "$h/shared.json"
+sos_in "HOME=$T/herdr-home; SOS_HERDR_HOME=$h; herdr_files" >/dev/null 2>&1
+grep -q '"layout":"main"' "$h/shared.json"; check "an existing shared.json is left alone" $?
+# The signature check, on a throwaway copy of the installed app (where there is
+# one; HERDR_APP names another): genuine, genuine with our icon, refused changed.
+app="${HERDR_APP:-/Applications/Sublingual OS.app}"
+if [ -d "$app" ]; then
+    cp -R "$app" "$T/genuine.app"
+    sos_in "herdr_genuine '$T/genuine.app'"; check "the app is genuine" $?
+    osascript -l JavaScript -e 'function run(a) { ObjC.import("AppKit"); return $.NSWorkspace.sharedWorkspace.setIconForFileOptions($.NSImage.alloc.initWithContentsOfFile(a[0]), a[1], 0); }' \
+        app/herdr/config/mods/sublingual-os/AppIcon.icns "$T/genuine.app" >/dev/null
+    sos_in "herdr_genuine '$T/genuine.app'"; check "still genuine with our icon" $?
+    f="$(find "$T/genuine.app/Contents/Resources" -type f | head -1)"; printf 'x' >> "$f"
+    sos_in "herdr_genuine '$T/genuine.app'"; rc=$?; check "a changed app is refused" "$(( rc != 0 ? 0 : 1 ))"
+fi
 # Each mod loads in Herdr (only where Herdr is installed).
-if [ -x "$HOME/.local/bin/herdr-app" ]; then
+if [ -x "$REAL_HOME/.local/bin/herdr-app" ]; then
     for mod in app/herdr/config/mods/*/; do
-        "$HOME/.local/bin/herdr-app" check "$mod" >/dev/null 2>&1; check "Herdr loads $mod" $?
+        HOME="$REAL_HOME" "$REAL_HOME/.local/bin/herdr-app" check "$mod" >/dev/null 2>&1; check "Herdr loads $mod" $?
     done
 fi
 
