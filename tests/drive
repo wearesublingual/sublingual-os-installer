@@ -21,17 +21,27 @@ if {![info exists env(TERM)] || $env(TERM) eq "dumb"} { set env(TERM) xterm-256c
 set sos [expr {[info exists env(SOS)] ? $env(SOS) : "/Volumes/My Shared Files/installer/sos"}]
 set password [expr {[info exists env(DRIVE_PASSWORD)] ? $env(DRIVE_PASSWORD) : "admin"}]
 set phone [expr {[info exists env(DRIVE_PHONE)] ? $env(DRIVE_PHONE) : "yes"}]
-# The Sublingual key, from a file only its owner can read (never on a command line).
-set key ""
-if {[info exists env(DRIVE_KEY_FILE)]} { set f [open $env(DRIVE_KEY_FILE)]; set key [string trim [read $f]]; close $f }
+# The Sublingual key, from a file only its owner can read (never on a command
+# line), read when the installer asks for it: the file may arrive during the
+# long first part (12/13: 1Password's prompt can time out before a run starts).
+proc read_key {} {
+    global env
+    if {![info exists env(DRIVE_KEY_FILE)] || ![file exists $env(DRIVE_KEY_FILE)]} { return "" }
+    set f [open $env(DRIVE_KEY_FILE)]; set k [string trim [read $f]]; close $f
+    return $k
+}
 set wrong_first [info exists env(DRIVE_WRONG_FIRST)]
+
+# Over ssh the keychain stays locked (a desktop login unlocks it); the key
+# stage needs it. Unlock it as a login would (12/13: a full run stopped there).
+catch { exec security unlock-keychain -p $password [file join $env(HOME) Library/Keychains/login.keychain-db] }
 
 spawn $sos {*}$argv
 expect {
     "Return to begin" { send "\r"; exp_continue }
     "password:"       { send "$password\r"; exp_continue }
     "yes or no"       { send "$phone\r"; exp_continue }
-    "nothing shows as you type" { if {$wrong_first} { set wrong_first 0; send "not-a-real-key\r" } else { send "$key\r" }; exp_continue }
+    "nothing shows as you type" { if {$wrong_first} { set wrong_first 0; send "not-a-real-key\r" } else { send "[read_key]\r" }; exp_continue }
     "sublingual-os is" { exp_continue }
     timeout           { puts "\ndrive: nothing happened for $timeout seconds"; exit 2 }
     eof

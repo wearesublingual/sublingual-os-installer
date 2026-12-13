@@ -76,4 +76,5 @@ Inside a running copy, this repository is shared read-only at `"/Volumes/My Shar
 - `tests/drive` answers the installer like a person (the plan's Return, the phone question, the password, the key from a file); run it inside a copy.
 - **Turn any VPN off first:** with one on, the copy's downloads from GitHub crawl.
 - **Restart the copy after changing the code** (`stop`, then `start`): the shared folder can keep showing an older file.
-- A copy's keychain is locked over ssh; `security unlock-keychain` unlocks it, as a desktop login does.
+- A copy's keychain is locked over ssh; `security unlock-keychain` unlocks it, as a desktop login does (`tests/drive` does this itself).
+- **A file written into a copy just before it stops can come back empty:** write it after `start`, and `sync`.
