@@ -70,7 +70,7 @@ if [ -e "$T/dry" ]; then rc=1; else rc=0; fi; check "a dry run creates nothing" 
 
 echo "6. the preflight"
 pf() { HOME="$T/home" SOS_HOME="$T/home/decks/.sos" "$@" /bin/bash sos install --stage preflight 2>&1 </dev/null; }
-grep -q "This Mac is ready" <<< "$(pf env)"; check "this Mac passes" $?
+grep -q "Your computer is ready" <<< "$(pf env)"; check "this Mac passes" $?
 grep -q "needs macOS 14" <<< "$(pf env SOS_TEST_MACOS=13.6)"; check "old macOS stops" $?
 grep -q "managed by an organisation" <<< "$(pf env SOS_TEST_ENROLLMENT="MDM enrollment: Yes")"; check "a managed Mac stops" $?
 grep -q "The install needs about" <<< "$(pf env SOS_MIN_FREE_GB=99999)"; check "too little space stops" $?

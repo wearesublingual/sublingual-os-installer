@@ -492,18 +492,32 @@ key_from_keychain() {
         | GIT_TERMINAL_PROMPT=0 git credential fill 2>/dev/null | awk -F= '$1 == "password" { print substr($0, 10) }'
 }
 
+# key_forget KEY: remove that one saved key from the keychain (others stay).
+key_forget() {
+    printf 'protocol=https\nhost=%s\npassword=%s\n\n' "$SOS_FORGE_HOST" "$1" \
+        | git credential reject 2>/dev/null
+}
+
 stage_key() {
-    local key body code login tries=0
-    # A rerun: a saved key the forge still accepts needs no question.
-    key="$(key_from_keychain)"
-    if [ -n "$key" ]; then
+    local key body code login tries=0 old=0
+    # A rerun: a saved key the forge still accepts needs no question. A saved
+    # key it refuses (replaced or revoked) is forgotten, so it can't stand in
+    # front of the new one: with several saved, git hands back the first.
+    while key="$(key_from_keychain)" && [ -n "$key" ] && [ "$old" -lt 5 ]; do
         body="$(printf '%s\n' "$key" | forge_api user)"; code="$(forge_code)"
-        if [ "$code" = 200 ]; then
-            log "a saved key is accepted by the forge (account $(jq -r .login <<< "$body"))"
-            ok "$(copy key.already)"; return 0
-        fi
-        log "the saved key wasn't accepted (HTTP $code): asking for it"
-    fi
+        case "$code" in
+            200)
+                log "a saved key is accepted by the forge (account $(jq -r .login <<< "$body"))"
+                ok "$(copy key.already)"; return 0 ;;
+            401|403)
+                old=$(( old + 1 ))
+                key_forget "$key"
+                log "a saved key wasn't accepted (HTTP $code): forgotten" ;;
+            *)
+                log "the forge didn't answer about the saved key (HTTP $code): asking for it"
+                break ;;
+        esac
+    done
     { : </dev/tty; } 2>/dev/null || abort permission "$(copy key.no_keyboard)" "$(copy key.no_keyboard.fix)"
 
     while [ "$tries" -lt 3 ]; do

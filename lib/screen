@@ -9,7 +9,7 @@
 #   part TEXT               a part's header, in the brand gradient
 #   work VERB DETAIL CMD…   runs CMD (output to the log) under the moving line:
 #                           an indicator, "sublingual-os is VERB · DETAIL", and
-#                           a brand line beneath, each shown once per install
+#                           a brand line beneath, in turn (they repeat)
 #   ok / warn TEXT          a finished line: ✓ or !
 #   stop CAUSE [FIX]        ✗, the cause, the fix, "run it again", the log
 #   ask PROMPT              one question, read from the keyboard (/dev/tty)
@@ -38,14 +38,16 @@ copy() {
     printf '%s' "$text"
 }
 
-# The brand lines, shown once each across the whole install. Stages run in
-# subshells, so the count of lines used lives in a scratch file ($SOS_BRAND).
+# The brand lines, in order under every moving line; when all have shown,
+# they start again from the first (Shyam 12/12). Stages run in subshells, so
+# the count of lines used lives in a scratch file ($SOS_BRAND).
 brand_next() {
     local used total
     [ -n "${SOS_BRAND:-}" ] && [ -f "$SOS_BRAND" ] || return 0
     used="$(cat "$SOS_BRAND")"
     total="$(grep -c '^brand=' "$SOS_COPY")"
-    [ "$used" -lt "$total" ] || return 0
+    [ "$total" -gt 0 ] || return 0
+    used=$(( used % total ))
     printf '%s\n' "$((used + 1))" > "$SOS_BRAND"
     awk -v n="$((used + 1))" 'index($0, "brand=") == 1 { c++; if (c == n) { print substr($0, 7); exit } }' "$SOS_COPY"
 }
