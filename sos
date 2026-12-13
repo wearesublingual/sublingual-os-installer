@@ -20,7 +20,7 @@
 set -u
 set -o pipefail
 
-SOS_VERSION="0.1.0-dev"
+SOS_VERSION="0.1.0"
 SOS_HOME="${SOS_HOME:-$HOME/decks/.sos}"   # tests point this at a throwaway folder
 SOS_LOG="$SOS_HOME/install.log"
 SOS_TMP="${TMPDIR:-/tmp}"; SOS_TMP="${SOS_TMP%/}"   # the Mac's own temporary folder
