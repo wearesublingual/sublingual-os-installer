@@ -1,0 +1,10 @@
+{
+  "programs": {
+    "claude": {
+      "name": "Sublingual OS",
+      "icon": "mods/sublingual-os/mark.svg",
+      "tint": false,
+      "tile": "#1e1e2e"
+    }
+  }
+}

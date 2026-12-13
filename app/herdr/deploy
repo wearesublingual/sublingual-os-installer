@@ -1,0 +1,71 @@
+#!/bin/bash
+# Put the Sublingual OS desktop app's files on this Mac, for development.
+# Usage: app/herdr/deploy <deck-folder>
+#
+#   1. backs up ~/.config/herdr-app (dated, in ~/decks/.sos/backups/)
+#   2. merges our settings.json and programs.json over the live ones
+#      (keys we set win; the person's other keys, like their zoom, stay;
+#      "~/" in them becomes this Mac's home)
+#   3. copies our themes and layout, and our mods whole (removed files go too)
+#   4. writes the deck into mods/sublingual-os/config.json
+#   5. checks every mod with herdr-app, and shows our layout if Herdr is open
+# Never keys.json: it's Herdr's whole shortcut table; the mod's upkeep adds
+# our section to it.
+# Safe to run again. Never touches Herdr's own files.
+set -euo pipefail
+
+HERE="$(cd "$(dirname "$0")" && pwd)"
+SRC="$HERE/config"
+LIVE="$HOME/.config/herdr-app"
+HERDR_APP="$HOME/.local/bin/herdr-app"
+BACKUPS="$HOME/decks/.sos/backups"
+
+[ $# -eq 1 ] || { echo "usage: $0 <deck-folder>" >&2; exit 2; }
+[ -d "$1" ] || { echo "no such deck folder: $1" >&2; exit 1; }
+DECK="$(cd "$1" && pwd)"
+[ -d "$LIVE" ] || { echo "Herdr's folder isn't there yet ($LIVE): open Herdr once first" >&2; exit 1; }
+command -v jq >/dev/null || { echo "needs jq" >&2; exit 1; }
+
+# 1. Backup (sockets can't be copied; everything else is)
+mkdir -p "$BACKUPS"
+backup="$BACKUPS/herdr-app-$(date +%Y-%m-%d-%H%M%S)"
+rsync -a --no-specials --no-devices "$LIVE/" "$backup/"
+echo "backed up: $backup"
+
+# 2. Merge our JSON over the live files. Paths in them are written "~/…" (the
+#    same on every Mac); Herdr doesn't expand "~", so it becomes this home here.
+for f in settings.json programs.json; do
+  [ -f "$SRC/$f" ] || continue
+  ours="$(sed "s#\"~/#\"$HOME/#g" "$SRC/$f")"
+  if [ -f "$LIVE/$f" ]; then
+    jq -s '.[0] * .[1]' "$LIVE/$f" - <<< "$ours" > "$LIVE/$f.tmp"
+  else
+    printf '%s\n' "$ours" > "$LIVE/$f.tmp"
+  fi
+  mv "$LIVE/$f.tmp" "$LIVE/$f"
+done
+
+# 3. Themes, layout, mods
+mkdir -p "$LIVE/themes" "$LIVE/layouts" "$LIVE/mods"
+cp "$SRC"/themes/*.json "$LIVE/themes/"
+cp "$SRC"/layouts/*.json "$LIVE/layouts/"
+for mod in "$SRC"/mods/*/; do
+  name="$(basename "$mod")"
+  rsync -a --delete --exclude config.json --exclude gpui-kit.d.ts --exclude herdr.d.ts --exclude jsconfig.json "$mod" "$LIVE/mods/$name/"
+done
+
+# 4. The deck
+printf '{ "deck": "%s" }\n' "$DECK" > "$LIVE/mods/sublingual-os/config.json"
+
+# 5. Check, and show our layout
+status=0
+for mod in "$LIVE"/mods/*/; do
+  name="$(basename "$mod")"
+  [ -d "$SRC/mods/$name" ] || continue
+  "$HERDR_APP" check "$mod" || status=1
+done
+if "$HERDR_APP" status >/dev/null 2>&1; then
+  "$HERDR_APP" "do" layout.switch --name sublingual-os >/dev/null
+fi
+echo "deployed for $DECK"
+exit "$status"

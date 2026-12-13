@@ -9,6 +9,7 @@
 #      and the network counter the Homebrew stage adds
 #   5. a dry run changes nothing
 #   6. the preflight's stops (old macOS, managed, too little space) and a pass
+#   7. the Herdr app: its JSON is valid, each of its mods loads in Herdr
 #
 # Everything runs in a throwaway folder; nothing on this Mac changes.
 # Full installs are tested on the bench (tests/bench, tests/drive).
@@ -76,6 +77,17 @@ grep -q "Your computer is ready" <<< "$(pf env)"; check "this Mac passes" $?
 grep -q "needs macOS 14" <<< "$(pf env SOS_TEST_MACOS=13.6)"; check "old macOS stops" $?
 grep -q "managed by an organisation" <<< "$(pf env SOS_TEST_ENROLLMENT="MDM enrollment: Yes")"; check "a managed Mac stops" $?
 grep -q "The install needs about" <<< "$(pf env SOS_MIN_FREE_GB=99999)"; check "too little space stops" $?
+
+echo "7. the Herdr app"
+while IFS= read -r f; do
+    jq -e . "$f" >/dev/null 2>&1; check "valid JSON: $f" $?
+done < <(find app/herdr/config -name '*.json')
+# Each mod loads in Herdr (only where Herdr is installed).
+if [ -x "$HOME/.local/bin/herdr-app" ]; then
+    for mod in app/herdr/config/mods/*/; do
+        "$HOME/.local/bin/herdr-app" check "$mod" >/dev/null 2>&1; check "Herdr loads $mod" $?
+    done
+fi
 
 echo
 if [ "$fail" = 0 ]; then echo "✓ all $pass checks pass"; else echo "✗ $fail of $((pass + fail)) checks failed"; exit 1; fi

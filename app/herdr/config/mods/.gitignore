@@ -1,0 +1,4 @@
+# Written by Herdr into any mod folder it loads (its version's types); not ours.
+gpui-kit.d.ts
+herdr.d.ts
+jsconfig.json

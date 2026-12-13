@@ -1,0 +1,10 @@
+{
+  "theme": {
+    "light": "Sublingual OS Light",
+    "dark": "Sublingual OS"
+  },
+  "font_weight": 400,
+  "font_size": 16,
+  "terminal_line_height": 1.1,
+  "telemetry": false
+}

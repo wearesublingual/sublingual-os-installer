@@ -1,0 +1,23 @@
+#!/bin/zsh -f
+# Show the Herdr theme on its own: the 16 terminal colours, then a plain zsh
+# with no customization. Run inside Herdr: zsh -f <this file>
+names=(black red green yellow blue magenta cyan white)
+print "\n  Sublingual OS theme · the terminal's 16 colours\n"
+for row in 0 8; do
+  print -n "  "
+  for i in {0..7}; do
+    n=$((row + i))
+    print -n "\e[48;5;${n}m      \e[0m "
+  done
+  print
+  print -n "  "
+  for i in {0..7}; do
+    n=$((row + i))
+    print -n "\e[38;5;${n}m$(printf '%-6s' ${names[i+1]})\e[0m "
+  done
+  print "  $([ $row = 0 ] && echo normal || echo bright)\n"
+done
+print "  \e[1mbold text\e[0m · normal text · \e[2mdim text\e[0m · \e[7m selected \e[0m"
+print "\n  Panels: the sidebar is mantle, the selected space a surface layer;"
+print "  a Claude that needs you shows the brand pink.\n"
+PS1='%~ › ' exec /bin/zsh -f

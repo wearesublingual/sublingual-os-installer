@@ -1,0 +1,45 @@
+#!/bin/bash
+# The Sublingual OS session runner. Every tab in the app runs this, never a
+# bare shell: it starts Claude Code in the operator's deck with "start session",
+# and when Claude ends it offers a new session instead of a command prompt.
+# Usage: session [deck-folder]   (default: the deck in config.json beside it)
+#
+# It never exits on its own: Herdr runs a shell after a tab's program ends,
+# and an operator must never land there. Closing the tab ends it.
+set -u
+
+HERE="$(cd "$(dirname "$0")" && pwd)"
+DIM=$'\033[2m'; PINK=$'\033[38;2;244;12;138m'; OFF=$'\033[0m'
+
+deck_from_config() {
+  local jq
+  for jq in /usr/bin/jq /opt/homebrew/bin/jq /usr/local/bin/jq; do
+    [ -x "$jq" ] && { "$jq" -r '.deck // empty' "$HERE/config.json" 2>/dev/null; return; }
+  done
+}
+
+# Wait for Return. Ctrl-C here is caught (a handler, so Claude still gets its
+# own Ctrl-C), and a closed input pauses rather than spinning.
+wait_for_return() {
+  read -r _ || sleep 1
+}
+trap ':' INT
+
+DECK="${1:-$(deck_from_config)}"
+DECK="${DECK%/}"
+
+if [ -z "$DECK" ] || [ ! -d "$DECK" ]; then
+  printf '\n  %sYour deck folder wasn'"'"'t found%s (%s).\n  %sClose this tab, and tell whoever set up Sublingual OS for you.%s\n' \
+    "$PINK" "$OFF" "${DECK:-not set}" "$DIM" "$OFF"
+  while true; do wait_for_return; done
+fi
+
+cd "$DECK" || exit 1
+[ "$(pwd -P)" = "$(cd "$DECK" && pwd -P)" ] || { printf '  Not in your deck (%s).\n' "$(pwd)"; while true; do wait_for_return; done; }
+
+while true; do
+  claude "start session"
+  clear # Claude's own goodbye ("Resume this session with…") is for coders
+  printf '\n  %s◌%s  Session ended.\n  %sPress Return to start a new session, or close this tab.%s\n' "$PINK" "$OFF" "$DIM" "$OFF"
+  wait_for_return
+done

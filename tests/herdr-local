@@ -1,0 +1,98 @@
+#!/bin/bash
+# The Sublingual OS desktop app's behaviour, tested on this Mac (not the bench).
+# Usage: tests/herdr-local <test-deck-folder>
+#
+# Needs the app at /Applications/Sublingual OS.app, deployed with
+# app/herdr/deploy for the same deck. It quits and reopens the app, closes the
+# deck's spaces and ends its sessions: use a throwaway deck, not a real one.
+# Clicks and key presses (the +, ⌘T, right-click menus) are checked by hand.
+set -u
+
+[ $# -eq 1 ] && [ -d "$1" ] || { echo "usage: $0 <test-deck-folder>" >&2; exit 2; }
+DECK="$(cd "$1" && pwd)"
+APP="/Applications/Sublingual OS.app"
+HERDR="$APP/Contents/MacOS/Herdr"     # not the ~/.local/bin link: one test removes it
+HC="$HOME/.local/bin/hc"
+LOG="$HOME/Library/Logs/sublingual-os.log"
+RUNNER="$HOME/.config/herdr-app/mods/sublingual-os/session"
+ICON="$APP/Icon"$'\r'
+pass=0; fail=0
+equals() { [ "$1" = "$2" ]; }
+check() { if [ "$2" = 0 ]; then pass=$((pass + 1)); echo "  ✓ $1"; else fail=$((fail + 1)); echo "  ✗ $1"; fi; }
+
+running() { pgrep -f "$APP/Contents/MacOS/Herdr" >/dev/null; }
+quit_app() { "$HERDR" "do" app.quit >/dev/null 2>&1; for _ in $(seq 1 40); do running || break; sleep 0.25; done; sleep 0.5; }
+lines() { wc -l < "$LOG" 2>/dev/null | tr -d ' ' || echo 0; }
+# Open the app and wait for the mod's decision; print the new log lines.
+open_app() {
+  local n; n="$(lines)"
+  open "$APP"
+  for _ in $(seq 1 80); do
+    tail -n +"$((n + 1))" "$LOG" 2>/dev/null | grep -qE "focus session|new space|new session tab" && break
+    sleep 0.25
+  done
+  sleep 0.5
+  tail -n +"$((n + 1))" "$LOG" | cut -c21-
+}
+deck_spaces() { "$HERDR" ls | jq --arg d "$DECK" '[.spaces[] | select(.folder == $d or .name == ($d | split("/") | last))] | length'; }
+deck_tabs() { "$HERDR" ls | jq --arg n "$(basename "$DECK")" '[.spaces[] | select(.name == $n) | .tabs[]] | length'; }
+close_deck_spaces() {
+  for s in $("$HERDR" ls | jq -r --arg n "$(basename "$DECK")" '.spaces[] | select(.name == $n) | .id'); do
+    "$HERDR" "do" space.close --id "$s" --confirmed true >/dev/null
+  done
+  sleep 1
+}
+session_terminal() { # the first terminal in the deck running the runner
+  for t in $("$HC" ls --json | jq -r --arg d "$DECK" '.terminals[] | select(.cwd == $d) | .address'); do
+    "$HC" get "$t" --json | jq -e --arg r "$RUNNER" '(.argv + (.foreground.argv // [])) | index($r)' >/dev/null && { echo "$t"; return; }
+  done
+}
+
+echo "Sublingual OS desktop app, on this Mac, deck $DECK"
+
+echo "1. no space in the deck"
+quit_app; open "$APP"; sleep 3; close_deck_spaces; quit_app
+out="$(open_app)"; grep -q "new space" <<< "$out"; check "a new space with a session" $?
+equals "$(deck_spaces)" 1; check "exactly one space" $?
+
+echo "2. reopened, session running"
+quit_app; out="$(open_app)"; grep -q "focus session" <<< "$out"; check "the same session, brought forward" $?
+equals "$(deck_spaces)" 1; check "still one space" $?
+
+echo "3. Claude ended in the session"
+t="$(session_terminal)"
+# Wait until Claude has started and finished answering "start session": a
+# command typed while it's answering is taken as text, not run.
+for _ in $(seq 1 120); do
+  st="$("$HERDR" ls | jq -r --arg t "$t" '[.spaces[].tabs[].terminals[] | select(.terminal == $t) | "\(.app) \(.status)"][0]')"
+  case "$st" in "claude-code idle"|"claude-code done") break ;; esac
+  sleep 0.5
+done
+"$HC" send "$t" "/exit" >/dev/null; sleep 4
+"$HC" read "$t" --lines 4 | grep -q "Session ended"; check "the runner offers a new session (no prompt)" $?
+quit_app; out="$(open_app)"; grep -q "focus session" <<< "$out"; check "reopened: that tab is still the session" $?
+
+echo "4. a bare shell in the deck"
+space="$("$HERDR" ls | jq -r --arg n "$(basename "$DECK")" '[.spaces[] | select(.name == $n)][0].id')"
+bare="$("$HERDR" "do" tab.new --space "$space" | jq -r .terminal)"
+for _ in $(seq 1 20); do "$HC" get "$bare" --json | jq -e --arg r "$RUNNER" '.foreground.argv | index($r)' >/dev/null && break; sleep 0.5; done
+"$HC" get "$bare" --json | jq -e --arg r "$RUNNER" '.foreground.argv | index($r)' >/dev/null; check "it becomes a session" $?
+
+echo "5. a missing deck"
+miss="$("$HERDR" "do" tab.new --space "$space" --argv "[\"$RUNNER\", \"/nonexistent-deck\"]" | jq -r .terminal)"; sleep 2
+"$HC" read "$miss" --lines 4 | grep -q "wasn't found"; check "the runner says so plainly" $?
+"$HC" get "$miss" --json | jq -e '.state == "live"' >/dev/null; check "and stays (no prompt)" $?
+"$HERDR" "do" tab.close --id "$("$HERDR" ls | jq -r --arg t "$miss" '.spaces[].tabs[] | select(any(.terminals[]; .terminal == $t)) | .id')" --confirmed true >/dev/null
+
+echo "6. upkeep"
+trash "$ICON"; quit_app; out="$(open_app)"; grep -q "icon restored" <<< "$out" && [ -e "$ICON" ]; check "the icon comes back" $?
+rm -f "$HOME/.local/bin/herdr-app"; quit_app; out="$(open_app)"
+grep -q "link repaired" <<< "$out" && [ "$(readlink "$HOME/.local/bin/herdr-app")" = "$HERDR" ]; check "the command link comes back" $?
+K="$HOME/.config/herdr-app/keys.json"; jq 'del(."layout:sublingual-os")' "$K" > "$K.tmp" && mv "$K.tmp" "$K"
+quit_app; out="$(open_app)"; grep -q "shortcut added" <<< "$out" && jq -e '."layout:sublingual-os"."cmd-t"' "$K" >/dev/null && jq -e '.global["cmd-p"]' "$K" >/dev/null
+check "our ⌘T comes back, Herdr's shortcuts kept" $?
+codesign --verify --deep "$APP" 2>/dev/null; check "Herdr's signature intact" $?
+! grep -q "failed" <(tail -n 200 "$LOG"); check "no failures in the log" $?
+
+echo
+if [ "$fail" = 0 ]; then echo "✓ all $pass checks pass"; else echo "✗ $fail of $((pass + fail)) checks failed"; exit 1; fi
