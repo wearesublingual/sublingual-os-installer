@@ -101,6 +101,7 @@ stage.key.title=Your key
 stage.key.done=Your key is saved in this Mac's keychain
 key.prompt=Your Sublingual key (nothing shows as you type):
 key.wrong=That key wasn't recognised. Check it and try again.
+key.replaced=Your saved key isn't accepted any more (it may have been replaced). Enter your new key.
 key.already=Your key is already saved in this Mac's keychain
 key.gave_up=The key wasn't recognised three times.
 key.gave_up.fix=Check the key you were given and copy it exactly, then run this again.

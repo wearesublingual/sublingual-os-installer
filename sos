@@ -519,6 +519,8 @@ stage_key() {
         esac
     done
     { : </dev/tty; } 2>/dev/null || abort permission "$(copy key.no_keyboard)" "$(copy key.no_keyboard.fix)"
+    # Say why we're asking again, when a saved key was just refused.
+    [ "$old" -gt 0 ] && warn "$(copy key.replaced)"
 
     while [ "$tries" -lt 3 ]; do
         tries=$(( tries + 1 ))
