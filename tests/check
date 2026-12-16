@@ -11,6 +11,8 @@
 #   6. the preflight's stops (old macOS, managed, too little space) and a pass
 #   7. the Herdr app: its JSON is valid; the installer writes our files (never
 #      keys.json; shared.json only if absent); the signature check; each mod loads
+#   8. Herdr Dev: it builds from the operator version, never reaches an operator,
+#      and stops when the operator version changes under it
 #
 # Everything runs in a throwaway folder; nothing on this Mac changes.
 # Full installs are tested on the bench (tests/bench, tests/drive).
@@ -98,7 +100,7 @@ h="$T/herdr-home/.config/herdr-app"
 sos_in "HOME=$T/herdr-home; SOS_HERDR_HOME=$h; herdr_files" >/dev/null 2>&1; check "our Herdr files are written" $?
 diff -q "$h/settings.json" app/herdr/config/settings.json >/dev/null && diff -rq "$h/mods/sublingual-os/main.js" app/herdr/config/mods/sublingual-os/main.js >/dev/null
 check "they match the repository" $?
-[ ! -e "$h/keys.json" ]; check "keys.json is never written" $?
+if [ -e "$h/keys.json" ]; then rc=1; else rc=0; fi; check "keys.json is never written" "$rc"
 grep -q '"layout":"sublingual-os"' "$h/shared.json" 2>/dev/null; check "shared.json is seeded" $?
 printf '{"layout":"main"}\n' > "$h/shared.json"
 sos_in "HOME=$T/herdr-home; SOS_HERDR_HOME=$h; herdr_files" >/dev/null 2>&1
@@ -121,6 +123,19 @@ if [ -x "$REAL_HOME/.local/bin/herdr-app" ]; then
         HOME="$REAL_HOME" "$REAL_HOME/.local/bin/herdr-app" check "$mod" >/dev/null 2>&1; check "Herdr loads $mod" $?
     done
 fi
+
+echo "8. Herdr Dev"
+app/herdr/dev/build "$T/dev" >/dev/null 2>&1; check "it builds from the operator version" $?
+jq -e '.title == "Sublingual OS Dev"' "$T/dev/layouts/sublingual-os-dev.json" >/dev/null 2>&1; check "its layout is valid" $?
+n="$(find "$T/herdr-home" -name '*dev*' | wc -l)"; check "the installer never writes it" "$((n))"
+if [ -x "$REAL_HOME/.local/bin/herdr-app" ]; then
+    for mod in "$T"/dev/mods/*/; do
+        HOME="$REAL_HOME" "$REAL_HOME/.local/bin/herdr-app" check "$mod" >/dev/null 2>&1; check "Herdr loads $(basename "$mod")" $?
+    done
+fi
+mkdir -p "$T/changed" && cp -R app/herdr/config app/herdr/dev "$T/changed/"
+sed -i '' 's/on_click(newSpace)/on_click(other)/' "$T/changed/config/mods/sublingual-os/main.js"
+"$T/changed/dev/build" "$T/changed/out" >/dev/null 2>&1; rc=$?; check "it stops when the operator version changes" "$(( rc != 0 ? 0 : 1 ))"
 
 echo
 if [ "$fail" = 0 ]; then echo "✓ all $pass checks pass"; else echo "✗ $fail of $((pass + fail)) checks failed"; exit 1; fi

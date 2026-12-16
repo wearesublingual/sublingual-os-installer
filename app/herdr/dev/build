@@ -1,0 +1,68 @@
+#!/bin/bash
+# Make Herdr Dev from the operator version. Usage: app/herdr/dev/build <folder>
+#
+# Writes layouts/ and mods/ into <folder>, ready to copy beside the operator's.
+# The operator version (../config) is only read. Each dev part is a fresh copy
+# of the operator's with a few lines changed here, so operator updates carry
+# through. If a line to change isn't there exactly once, it stops and says so.
+set -euo pipefail
+
+[ $# -eq 1 ] || { echo "usage: $0 <folder>" >&2; exit 2; }
+DEV="$(cd "$(dirname "$0")" && pwd)"
+BASE="$(cd "$DEV/../config" && pwd)"
+OUT="$1"
+mkdir -p "$OUT/layouts" "$OUT/mods"
+
+# change FILE OLD NEW: replace OLD, which must be in FILE exactly once.
+change() {
+  local text rest
+  text="$(cat "$1")"
+  rest="${text#*"$2"}"
+  if [ "$rest" = "$text" ] || [ "${rest#*"$2"}" != "$rest" ]; then
+    echo "dev/build: the operator version changed; expected exactly one of this in ${1#"$OUT"/}:" >&2
+    echo "  $2" >&2
+    exit 1
+  fi
+  printf '%s%s%s\n' "${text%%"$2"*}" "$3" "$rest" > "$1"
+}
+
+# 1. Copies: the operator's parts, then ours
+for part in sos-dev:sublingual-os sos-dev-tabs:sos-tabs sos-dev-menu:sos-menu; do
+  mkdir -p "$OUT/mods/${part%%:*}"
+  cp "$BASE/mods/${part##*:}"/*.js "$BASE/mods/${part##*:}/mod.json" "$OUT/mods/${part%%:*}/"
+done
+cp -R "$DEV"/mods/* "$OUT/mods/"
+cp "$DEV/mods/sos-dev/dev.js" "$OUT/mods/sos-dev-tabs/"
+cp "$DEV/mods/sos-dev/dev.js" "$OUT/mods/sos-dev-decks/"
+
+# 2. The sidebar and footer: + lists the decks; opening the app returns to where
+#    you were; only a lost session is started again, never a plain terminal
+f="$OUT/mods/sos-dev/main.js"
+change "$f" 'import { View, div, svg } from "gpui-kit";' 'import { View, div, svg } from "gpui-kit";
+import { chooseDeck, keepSessions } from "./dev.js";'
+change "$f" '.on_click(newSpace)' '.on_click((_e, cx) => chooseDeck(cx))'
+change "$f" 'await landInDeck(deck);' 'if (!spaces().length) await landInDeck(deck);'
+change "$f" 'if (deck) this.watchStrays(deck, cx);' 'keepSessions(cx);'
+change "$f" 'const WORDMARK = "sublingual os";' 'const WORDMARK = "sublingual os dev";'
+
+# 3. The tab bar: + is a session in this workspace's deck; it also hears ⌘T
+f="$OUT/mods/sos-dev-tabs/main.js"
+# shellcheck disable=SC2016  # JavaScript, not the shell's
+change "$f" '() => run("tab.new", { space: space?.id, argv: [`${appHome()}/mods/sublingual-os/session`] })' '() => newSession()'
+change "$f" 'import { View, div, svg, image, PathBuilder, Background } from "gpui-kit";' 'import { View, div, svg, image, PathBuilder, Background } from "gpui-kit";
+import { listen, newSession } from "./dev.js";'
+change "$f" '    this.scroll = ScrollHandle.new();' '    this.scroll = ScrollHandle.new();
+    if (!checking()) listen(cx);'
+change "$f" 'mod: "sos-menu"' 'mod: "sos-dev-menu"'
+change "$f" 'mod: "sos-tabs"' 'mod: "sos-dev-tabs"'
+
+# 4. A tab's right-click menu: "New session" does the same
+change "$OUT/mods/sos-dev-menu/main.js" '"tab.new", { space: tg.space, argv: [RUNNER()] }' '"sos-dev-tabs.new-session", {}'
+
+# 5. The layout: the operator's, showing the dev parts
+jq '.title = "Sublingual OS Dev"
+  | (.. | objects | select(.mod? == "sublingual-os")).mod = "sos-dev"
+  | (.. | objects | select(.mod? == "sos-tabs")).mod = "sos-dev-tabs"' \
+  "$BASE/layouts/sublingual-os.json" > "$OUT/layouts/sublingual-os-dev.json"
+[ "$(grep -c '"sos-dev' "$OUT/layouts/sublingual-os-dev.json")" = 3 ] \
+  || { echo "dev/build: the operator layout changed; expected three parts to swap" >&2; exit 1; }

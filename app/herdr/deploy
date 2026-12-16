@@ -1,6 +1,6 @@
 #!/bin/bash
 # Put the Sublingual OS desktop app's files on this Mac, for development.
-# Usage: app/herdr/deploy <deck-folder>
+# Usage: app/herdr/deploy [--dev] <deck-folder>
 #
 #   1. backs up ~/.config/herdr-app (dated, in ~/decks/.sos/backups/)
 #   2. merges our settings.json and programs.json over the live ones
@@ -11,6 +11,8 @@
 #   5. checks every mod with herdr-app, and shows our layout if Herdr is open
 # Never keys.json: it's Herdr's whole shortcut table; the mod's upkeep adds
 # our section to it.
+# With --dev, also adds Herdr Dev (dev/README.md) on top and shows its layout;
+# the operator version stays in place beside it (⇧⌘L switches).
 # Safe to run again. Never touches Herdr's own files.
 set -euo pipefail
 
@@ -20,11 +22,23 @@ LIVE="$HOME/.config/herdr-app"
 HERDR_APP="$HOME/.local/bin/herdr-app"
 BACKUPS="$HOME/decks/.sos/backups"
 
-[ $# -eq 1 ] || { echo "usage: $0 <deck-folder>" >&2; exit 2; }
+DEV=""
+[ "${1:-}" = "--dev" ] && { DEV=1; shift; }
+[ $# -eq 1 ] || { echo "usage: $0 [--dev] <deck-folder>" >&2; exit 2; }
 [ -d "$1" ] || { echo "no such deck folder: $1" >&2; exit 1; }
 DECK="$(cd "$1" && pwd)"
 [ -d "$LIVE" ] || { echo "Herdr's folder isn't there yet ($LIVE): open Herdr once first" >&2; exit 1; }
 command -v jq >/dev/null || { echo "needs jq" >&2; exit 1; }
+
+# Herdr Dev is built first: if the operator version changed under it, stop here
+# with nothing on this Mac touched.
+SHOW=sublingual-os
+if [ -n "$DEV" ]; then
+  built="$(mktemp -d "${TMPDIR:-/tmp}/herdr-dev.XXXXXX")"
+  trap 'rm -rf "$built"' EXIT
+  "$HERE/dev/build" "$built"
+  SHOW=sublingual-os-dev
+fi
 
 # 1. Backup (sockets can't be copied; everything else is)
 mkdir -p "$BACKUPS"
@@ -57,15 +71,27 @@ done
 # 4. The deck
 printf '{ "deck": "%s" }\n' "$DECK" > "$LIVE/mods/sublingual-os/config.json"
 
+# Herdr Dev, beside the operator version, with its own ⌘T
+if [ -n "$DEV" ]; then
+  for mod in "$built"/mods/*/; do
+    rsync -a --delete --exclude gpui-kit.d.ts --exclude herdr.d.ts --exclude jsconfig.json "$mod" "$LIVE/mods/$(basename "$mod")/"
+  done
+  cp "$built"/layouts/*.json "$LIVE/layouts/"
+  if [ -f "$LIVE/keys.json" ]; then
+    jq '. + {"layout:sublingual-os-dev": {"cmd-t": "sos-dev-tabs.new-session"}}' "$LIVE/keys.json" > "$LIVE/keys.json.tmp"
+    mv "$LIVE/keys.json.tmp" "$LIVE/keys.json"
+  fi
+fi
+
 # 5. Check, and show our layout
 status=0
 for mod in "$LIVE"/mods/*/; do
   name="$(basename "$mod")"
-  [ -d "$SRC/mods/$name" ] || continue
+  [ -d "$SRC/mods/$name" ] || { [ -n "$DEV" ] && [ -d "$built/mods/$name" ]; } || continue
   "$HERDR_APP" check "$mod" || status=1
 done
 if "$HERDR_APP" status >/dev/null 2>&1; then
-  "$HERDR_APP" "do" layout.switch --name sublingual-os >/dev/null
+  "$HERDR_APP" "do" layout.switch --name "$SHOW" >/dev/null
 fi
-echo "deployed for $DECK"
+echo "deployed${DEV:+ with Herdr Dev} for $DECK"
 exit "$status"
