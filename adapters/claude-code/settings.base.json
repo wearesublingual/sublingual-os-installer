@@ -11,6 +11,8 @@
     "sessionUrl": false
   },
   "permissions": {
+    "blockReadsOutsideWorkingDirectories": true,
+    "blockWritesOutsideWorkingDirectories": true,
     "additionalDirectories": [
       "~/Downloads"
     ],
@@ -104,7 +106,17 @@
     ]
   },
   "sandbox": {
-    "enabled": false
+    "enabled": true,
+    "allowUnsandboxedCommands": false,
+    "excludedCommands": [
+      "git push",
+      "git push *"
+    ],
+    "network": {
+      "allowedDomains": [
+        "forge.wearesublingual.co"
+      ]
+    }
   },
   "hooks": {
     "PreToolUse": [

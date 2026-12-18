@@ -440,40 +440,103 @@ ask_phone() {
     log "phone question: $a"
 }
 
-# The one Mac-level setting (Shyam 12/12, asked): Remote Control at startup,
-# merged into ~/.claude/settings.json with jq. The operator's file is backed up
-# first and nothing else in it changes; an unreadable file is left alone.
+# The Mac-level settings file, ~/.claude/settings.json: the operator's own.
+# We merge into it with jq; it's backed up first (once per run), nothing else
+# in it changes, and an unreadable file is left alone.
+CLAUDE_SETTINGS_CREATED=no
+CLAUDE_SETTINGS_BACKUP=""
+
+backup_claude_settings() { # FILE
+    [ -n "$CLAUDE_SETTINGS_BACKUP" ] && return 0
+    mkdir -p "$SOS_HOME/backups"
+    CLAUDE_SETTINGS_BACKUP="$SOS_HOME/backups/claude-settings.$(date '+%Y%m%d-%H%M%S').json"
+    cp -p "$1" "$CLAUDE_SETTINGS_BACKUP" || abort permission "$(copy stop.cannot_create "$CLAUDE_SETTINGS_BACKUP")"
+    record_set settings_backup "$CLAUDE_SETTINGS_BACKUP"
+    log "the operator's Claude settings backed up to $CLAUDE_SETTINGS_BACKUP"
+}
+
+# The guardrails' Mac-level part. With the deck's read and write blocks on,
+# Claude Code takes these lists only from the operator's own settings, never
+# from a deck's (a deck may narrow its access, not widen it): the working
+# folders for Claude's tools and the deck's commands (Downloads, and the
+# sandbox's per-user temp folder /tmp/claude-<uid>, where markitdown writes);
+# the sandbox's extra reads (markitdown in ~/.local/bin and ~/.local/share/uv,
+# the speech model in ~/decks/.sos, and the Trash, because trash reads the
+# moved item back and reports a failed move otherwise; Claude's own tools still
+# can't read the Trash); and its one write outside the deck, the Trash. Merged
+# into ~/.claude/settings.json on every run, whatever the remote-sessions
+# answer; nothing already there is removed or reordered. The deck's own
+# settings still list Downloads in additionalDirectories, on purpose: under the
+# block Claude Code doesn't honour a deck's list today, but a future version
+# may, and then the deck says what it needs by itself.
+# shellcheck disable=SC2016  # jq programs: $dirs, $reads, $writes are jq's
+ADAPTER_MERGE='def add(p; v): p = ((p // []) as $o | $o + (v - $o));
+    add(.permissions.additionalDirectories; $dirs)
+    | add(.sandbox.filesystem.allowRead; $reads)
+    | add(.sandbox.filesystem.allowWrite; $writes)'
+# shellcheck disable=SC2016
+ADAPTER_HAS='($dirs - (.permissions.additionalDirectories // [])) == []
+    and ($reads - (.sandbox.filesystem.allowRead // [])) == []
+    and ($writes - (.sandbox.filesystem.allowWrite // [])) == []'
+
+adapter_folders() {
+    local file="$HOME/.claude/settings.json" merged
+    local -a lists
+    lists=(--argjson dirs "$(jq -n --arg tmp "/tmp/claude-$(id -u)" '["~/Downloads", $tmp]')"
+           --argjson reads '["~/.local/bin", "~/.local/share/uv", "~/decks/.sos", "~/.Trash"]'
+           --argjson writes '["~/.Trash"]')
+    if [ ! -f "$file" ]; then
+        mkdir -p "$HOME/.claude"
+        jq -n "${lists[@]}" "{} | $ADAPTER_MERGE" > "$file" \
+            || abort permission "$(copy stop.cannot_create "$file")"
+        CLAUDE_SETTINGS_CREATED=yes
+        record_set settings_created "$file"
+        log "created $file with the guardrails' Mac-level folders"
+        return 0
+    fi
+    if ! jq -e 'type == "object"' "$file" >/dev/null 2>&1; then
+        log "$file isn't readable JSON: left alone, the guardrails' folders not added"
+        warn "$(copy adapter.folders_unreadable)"; return 0
+    fi
+    if jq -e "${lists[@]}" "$ADAPTER_HAS" "$file" >/dev/null 2>&1; then
+        log "the guardrails' folders are already in $file"; return 0
+    fi
+    merged="$(mktemp "$SOS_TMP/claude-settings.XXXXXX")"
+    if ! jq "${lists[@]}" "$ADAPTER_MERGE" "$file" > "$merged" 2>/dev/null || ! jq -e . "$merged" >/dev/null 2>&1; then
+        rm -f "$merged"
+        log "couldn't merge the guardrails' folders into $file: left alone"
+        warn "$(copy adapter.folders_unreadable)"; return 0
+    fi
+    backup_claude_settings "$file"
+    cat "$merged" > "$file"; rm -f "$merged"      # in place: the file keeps its owner and permissions
+    log "the guardrails' folders added to $file"
+}
+
+# The one Mac-level setting the operator is asked about: Remote Control at
+# startup. The guardrails' folders go in first, for everyone.
 stage_adapter() {
-    local file="$HOME/.claude/settings.json" phone backup merged
+    local file="$HOME/.claude/settings.json" phone merged
+    adapter_folders
     phone="$(answer phone)"
     [ -n "$phone" ] || { ask_phone; phone="$(answer phone)"; }
     if [ "$phone" != yes ]; then ok "$(copy adapter.off)"; return 0; fi
 
-    if [ ! -f "$file" ]; then
-        mkdir -p "$HOME/.claude"
-        printf '{\n  "remoteControlAtStartup": true\n}\n' > "$file"
-        record_set settings_created "$file"
-        log "created $file with Remote Control on"
-        ok "$(copy adapter.on_new)"; return 0
-    fi
-    if ! jq -e . "$file" >/dev/null 2>&1; then
+    if ! jq -e 'type == "object"' "$file" >/dev/null 2>&1; then
         log "$file isn't readable JSON: left alone"
         warn "$(copy adapter.unreadable)"; return 0
     fi
     if [ "$(jq -r '.remoteControlAtStartup // false' "$file")" = true ]; then
         ok "$(copy adapter.already_on)"; return 0
     fi
-    mkdir -p "$SOS_HOME/backups"
-    backup="$SOS_HOME/backups/claude-settings.$(date '+%Y%m%d-%H%M%S').json"
-    cp -p "$file" "$backup" || abort permission "$(copy stop.cannot_create "$backup")"
+    # A file we created this run is ours: no backup needed.
+    [ "$CLAUDE_SETTINGS_CREATED" = yes ] || backup_claude_settings "$file"
     merged="$(mktemp "$SOS_TMP/claude-settings.XXXXXX")"
     if ! jq '.remoteControlAtStartup = true' "$file" > "$merged" || ! jq -e . "$merged" >/dev/null; then
         rm -f "$merged"; abort unknown "$(copy adapter.unreadable)"
     fi
     cat "$merged" > "$file"; rm -f "$merged"      # in place: the file keeps its owner and permissions
-    record_set settings_backup "$backup"
-    log "Remote Control on; the operator's settings backed up to $backup"
-    ok "$(copy adapter.on)"
+    log "Remote Control on"
+    if [ "$CLAUDE_SETTINGS_CREATED" = yes ]; then ok "$(copy adapter.on_new)"; else ok "$(copy adapter.on)"; fi
 }
 
 # ── The Claude app ──────────────────────────────────────────────────────────

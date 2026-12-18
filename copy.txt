@@ -90,6 +90,7 @@ adapter.on_new=Remote sessions on
 adapter.already_on=Remote sessions were already on
 adapter.off=Remote sessions off: you can turn them on later
 adapter.unreadable=Your Claude settings file couldn't be read, so it was left alone and remote sessions weren't turned on.
+adapter.folders_unreadable=Your Claude settings file couldn't be read, so it was left alone: your agent may not be able to reach your Downloads folder, the Trash or its document tools.
 
 stage.app.title=The Claude desktop app
 stage.app.verb=settling in

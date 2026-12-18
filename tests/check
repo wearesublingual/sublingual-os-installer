@@ -13,6 +13,8 @@
 #      keys.json; shared.json only if absent); the signature check; each mod loads
 #   8. Herdr Dev: it builds from the operator version, never reaches an operator,
 #      and stops when the operator version changes under it
+#   9. the Claude settings: the deck's sandbox and blocks; the Mac-level working
+#      folders merged in (created, kept, backed up once, a rerun, unreadable)
 #
 # Everything runs in a throwaway folder; nothing on this Mac changes.
 # Full installs are tested on the bench (tests/bench, tests/drive).
@@ -136,6 +138,60 @@ fi
 mkdir -p "$T/changed" && cp -R app/herdr/config app/herdr/dev "$T/changed/"
 sed -i '' 's/on_click(newSpace)/on_click(other)/' "$T/changed/config/mods/sublingual-os/main.js"
 "$T/changed/dev/build" "$T/changed/out" >/dev/null 2>&1; rc=$?; check "it stops when the operator version changes" "$(( rc != 0 ? 0 : 1 ))"
+
+echo "9. the Claude settings"
+# The deck's: the sandbox on, the push let out, the forge the only address, and
+# both blocks on (the read block is the sandbox's read limit too). No
+# filesystem lists: from a deck they wouldn't count.
+s="$(adapters/claude-code/build-settings test-deck)"
+jq -e '.sandbox.enabled == true and .sandbox.allowUnsandboxedCommands == false
+       and (.sandbox | has("filesystem") | not)
+       and .sandbox.network.allowedDomains == ["forge.wearesublingual.co"]
+       and (.sandbox.excludedCommands | index("git push *"))
+       and .permissions.blockReadsOutsideWorkingDirectories == true
+       and .permissions.blockWritesOutsideWorkingDirectories == true' <<< "$s" >/dev/null
+check "the deck's sandbox and blocks" $?
+# The Mac-level file: the guardrails' folders merged in for everyone (working
+# folders, the sandbox's reads and its write), the operator's own settings kept
+# and backed up once, an unreadable file left alone.
+adapter_in() { # HOME PHONE (yes or no): the adapter stage in a throwaway home
+    mkdir -p "$1"; printf 'phone=%s\n' "$2" > "$1/answers"
+    HOME="$1" SOS_HOME="$1/decks/.sos" /bin/bash -c \
+        "source ./sos; mkdir -p \"\$SOS_HOME\"; SOS_ANSWERS='$1/answers'; stage_adapter" </dev/null >/dev/null 2>&1
+}
+backups() { find "$1/decks/.sos/backups" -type f 2>/dev/null | wc -l | tr -d ' '; }
+w="[\"/tmp/claude-$(id -u)\", \"~/Downloads\"]"
+ours() { # FILE: holds all of the guardrails' Mac-level folders
+    jq -e --argjson w "$w" '(.permissions.additionalDirectories | index($w[0]) and index($w[1]))
+        and (.sandbox.filesystem.allowRead | index("~/.local/bin") and index("~/.local/share/uv") and index("~/decks/.sos") and index("~/.Trash"))
+        and (.sandbox.filesystem.allowWrite | index("~/.Trash"))' "$1" >/dev/null 2>&1
+}
+a="$T/adapter"
+adapter_in "$a/new-no" no; check "no file: the stage passes" $?
+ours "$a/new-no/.claude/settings.json" && jq -e '(.permissions.additionalDirectories | length) == 2 and (has("remoteControlAtStartup") | not)' \
+    "$a/new-no/.claude/settings.json" >/dev/null 2>&1; check "no file, phone no: created with the folders" $?
+adapter_in "$a/new-yes" yes
+ours "$a/new-yes/.claude/settings.json" && jq -e '.remoteControlAtStartup == true' \
+    "$a/new-yes/.claude/settings.json" >/dev/null 2>&1; check "no file, phone yes: the folders and remote sessions on" $?
+[ "$(backups "$a/new-yes")" = 0 ]; rc=$?; check "no file: nothing to back up" "$rc"
+mkdir -p "$a/own/.claude"
+printf '{"theme":"dark","permissions":{"allow":["Bash(ls)"],"additionalDirectories":["~/Work","~/Alpha","~/Work"]},"sandbox":{"filesystem":{"allowRead":["~/Notes"]}}}\n' > "$a/own/.claude/settings.json"
+cp "$a/own/.claude/settings.json" "$T/own-before.json"
+adapter_in "$a/own" yes
+ours "$a/own/.claude/settings.json" && jq -e '.theme == "dark" and .permissions.allow == ["Bash(ls)"] and .remoteControlAtStartup == true
+       and (.permissions.additionalDirectories | index("~/Work")) and (.sandbox.filesystem.allowRead | index("~/Notes"))' \
+    "$a/own/.claude/settings.json" >/dev/null 2>&1; check "their own settings kept, the folders added" $?
+jq -e '.permissions.additionalDirectories[0:3] == ["~/Work","~/Alpha","~/Work"]' "$a/own/.claude/settings.json" >/dev/null 2>&1
+check "their lists kept as they were: same order, nothing removed" $?
+[ "$(backups "$a/own")" = 1 ] && diff -q "$T/own-before.json" "$(find "$a/own/decks/.sos/backups" -type f)" >/dev/null
+check "backed up once, as it was" $?
+cp "$a/own/.claude/settings.json" "$T/own-after.json"
+adapter_in "$a/own" yes
+diff -q "$T/own-after.json" "$a/own/.claude/settings.json" >/dev/null && [ "$(backups "$a/own")" = 1 ]
+check "a rerun changes nothing" $?
+mkdir -p "$a/bad/.claude"; printf '{ not json\n' > "$a/bad/.claude/settings.json"
+adapter_in "$a/bad" no; check "an unreadable file: the stage carries on" $?
+grep -qx '{ not json' "$a/bad/.claude/settings.json"; check "an unreadable file is left alone" $?
 
 echo
 if [ "$fail" = 0 ]; then echo "✓ all $pass checks pass"; else echo "✗ $fail of $((pass + fail)) checks failed"; exit 1; fi
