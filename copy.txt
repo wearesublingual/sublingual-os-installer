@@ -129,6 +129,11 @@ skills.already=Your skills are already here ({1})
 skills.no_release=No release of the skills could be found on the Sublingual server.
 skills.failed=The skills didn't download.
 skills.check_failed=The skills didn't pass their check.
+skills.updated=Your skills were updated to {1}
+skills.update.detail=the skills {1}
+skills.kept=Your skills couldn't be updated just now, so they were kept as they are ({1}).
+skills.changed=Your skills folder has changes of its own, so it was left as it is ({1}).
+skills.update_check_failed=The skills {1} didn't pass their check, so yours were kept ({2}).
 
 stage.decks.title=Your deck
 decks.ready={1} is ready

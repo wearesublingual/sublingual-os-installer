@@ -774,28 +774,73 @@ stage_key() {
 # ── Part 2 · The skills ─────────────────────────────────────────────────────
 
 
-# The skills, at their latest release tag (vN.N.N only: never a test tag),
-# fetched into ~/decks/.sos/skills/ (the source the decks copy from), then
-# checked with their own check-skills.sh. Already there: left as it is.
+# The skills, at their latest release tag (vN.N.N only: never a test tag), in
+# ~/decks/.sos/skills/ (the source the decks copy from), checked with their own
+# check-skills.sh. Moved to the latest release on every run, unless that can't
+# be done safely, when they're kept as they are and the run carries on.
 stage_skills() {
-    local dir="$SOS_HOME/skills" tags tag have
-    if [ -d "$dir/.git" ]; then
-        have="$(git -C "$dir" describe --tags --exact-match 2>/dev/null)"
-        log "skills already at ${have:-an unknown version}: left as they are"
-        ok "$(copy skills.already "${have:-?}")"; return 0
+    local dir="$SOS_HOME/skills" tags tag have=""
+    [ -d "$dir/.git" ] && have="$(git -C "$dir" describe --tags --exact-match 2>/dev/null)"
+    if ! tags="$(GIT_TERMINAL_PROMPT=0 git ls-remote --tags --refs "$SOS_SKILLS_REPO" 2>>"$SOS_LOG")"; then
+        [ -d "$dir/.git" ] || abort network "$(copy skills.failed)" "$(copy fix.network)"
+        log "couldn't reach the skills' releases: kept at ${have:-an unknown version}"
+        record_put skills_tag "${have:-unknown}"
+        warn "$(copy skills.kept "${have:-?}")"; return 0
     fi
-    tags="$(GIT_TERMINAL_PROMPT=0 git ls-remote --tags --refs "$SOS_SKILLS_REPO" 2>>"$SOS_LOG")" \
-        || abort network "$(copy skills.failed)" "$(copy fix.network)"
     tag="$(printf '%s\n' "$tags" | awk -F/ '{ print $NF }' | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | sort -V | tail -1)"
-    [ -n "$tag" ] || abort unknown "$(copy skills.no_release)" "$(copy fix.retry)"
+    if [ -z "$tag" ]; then
+        [ -d "$dir/.git" ] || abort unknown "$(copy skills.no_release)" "$(copy fix.retry)"
+        log "no release of the skills found: kept at ${have:-an unknown version}"
+        record_put skills_tag "${have:-unknown}"
+        warn "$(copy skills.kept "${have:-?}")"; return 0
+    fi
     log "the skills' latest release: $tag"
+    if [ -d "$dir/.git" ]; then
+        skills_update "$dir" "$tag" "$have"
+        # The record says what's installed now, moved or kept.
+        record_put skills_tag "$(git -C "$dir" describe --tags --exact-match 2>/dev/null || echo unknown)"
+        return 0
+    fi
     GIT_TERMINAL_PROMPT=0 work "$(copy stage.skills.verb)" "$(copy stage.skills.detail)" \
         git -c advice.detachedHead=false clone --depth 1 --branch "$tag" "$SOS_SKILLS_REPO" "$dir" \
         || abort network "$(copy skills.failed)" "$(copy fix.network)"
     run /bin/bash "$dir/scripts/check-skills.sh" \
         || abort unknown "$(copy skills.check_failed)" "$(copy fix.retry)"
-    record_set skills_tag "$tag"
+    record_put skills_tag "$tag"
     ok "$(copy stage.skills.done "$tag")"
+}
+
+# skills_update DIR TAG HAVE: move the installed skills to TAG. Only our own
+# files live there, but a change to them (someone editing in place) is left
+# alone; so is a failed download (offline). A release that fails its own
+# check is undone, back to HAVE. The decks then get the skills as they
+# stand (prepare_deck copies them in).
+skills_update() {
+    local dir="$1" tag="$2" have="$3"
+    if [ "$have" = "$tag" ]; then
+        log "skills already at $tag"
+        ok "$(copy skills.already "$tag")"; return 0
+    fi
+    if [ -n "$(git -C "$dir" status --porcelain --untracked-files=no 2>/dev/null)" ]; then
+        log "the skills folder has changes of its own: left at ${have:-an unknown version}"
+        warn "$(copy skills.changed "${have:-?}")"; return 0
+    fi
+    if ! GIT_TERMINAL_PROMPT=0 work "$(copy stage.skills.verb)" "$(copy skills.update.detail "$tag")" \
+            git -C "$dir" fetch -q --depth 1 origin "refs/tags/$tag:refs/tags/$tag"; then
+        log "couldn't fetch the skills $tag: kept at ${have:-an unknown version}"
+        warn "$(copy skills.kept "${have:-?}")"; return 0
+    fi
+    run git -C "$dir" -c advice.detachedHead=false checkout -q "$tag" \
+        || { warn "$(copy skills.kept "${have:-?}")"; return 0; }
+    if ! run /bin/bash "$dir/scripts/check-skills.sh"; then
+        log "the skills $tag didn't pass their check: going back to ${have:-the previous version}"
+        if [ -n "$have" ] && run git -C "$dir" -c advice.detachedHead=false checkout -q "$have"; then
+            warn "$(copy skills.update_check_failed "$tag" "$have")"; return 0
+        fi
+        abort unknown "$(copy skills.check_failed)" "$(copy fix.retry)"
+    fi
+    log "skills moved from ${have:-an unknown version} to $tag"
+    ok "$(copy skills.updated "$tag")"
 }
 
 # ── Part 2 · The decks ──────────────────────────────────────────────────────
