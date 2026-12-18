@@ -65,11 +65,22 @@ guard() { # EXPECT COMMAND
     jq -n --arg c "$2" '{tool_name:"Bash",tool_input:{command:$c},cwd:"/tmp"}' | /bin/bash "$g" >/dev/null 2>&1
     case "$?:$1" in 2:block|0:allow) check "guard: $2" 0 ;; *) check "guard ($1 expected): $2" 1 ;; esac
 }
+# shellcheck disable=SC2016,SC2088  # the commands are text, as the agent sends them
 for c in "rm notes.md" "git push --force" "git push origin main -f" "git commit --amend" "git reset --hard" "git pull" \
          "git clean -fd" "git branch -D old" "git add -f photo.png" "git add --force x.pdf" "git add -fA" "git stage -f x" \
-         "git -C ~/decks/x add -f a.jpg" "cd deck && git add -f x.mp3" "cat ~/.ssh/id_ed25519" "cat .env"; do guard block "$c"; done
+         "git -C ~/decks/x add -f a.jpg" "cd deck && git add -f x.mp3" "cat ~/.ssh/id_ed25519" "cat .env" \
+         'cat "$HOME/.ssh/id_rsa"' 'cat "${HOME}/.aws/credentials"' "head '~/.gnupg/x'" 'cp ".env" /tmp/x' \
+         "sos update" "~/decks/.sos/sos/sos update" "bash ~/decks/.sos/sos/sos install" '/bin/bash "$HOME/decks/.sos/sos/sos" update' \
+         'echo x > "$HOME/.ssh/config"' 'printf x >> ~/.aws/credentials' 'echo x >"$HOME/.ssh/config"' 'echo x 2>~/.ssh/log' \
+         'ls "$HOME/.ssh"' 'echo ok && cat "$HOME/.ssh/id_rsa"'; do guard block "$c"; done
 for c in "git status" "git add notes.md" "git add -A" "git add ." "git add --refresh" "trash notes.md" \
-         'git commit -m "force add -f was refused"' "git push"; do guard allow "$c"; done
+         'git commit -m "force add -f was refused"' "git push" \
+         'git commit -m "notes on .env handling"' 'git commit -m "fix ~/.ssh docs"' \
+         'git -C ~/decks/x commit -m "about .aws"' 'git tag -a v1 -m "the .env note"' 'cat "notes.md"' \
+         'git commit -m "run sos update later"' "cat sos-notes.md" \
+         "echo 'see .env'" 'echo "add .env to .gitignore" >> notes.md' 'printf "keys live in ~/.ssh\n"' 'echo "the .aws folder"'; do guard allow "$c"; done
+said="$(jq -n '{tool_name:"Bash",tool_input:{command:"sos update"},cwd:"/tmp"}' | /bin/bash "$g" 2>&1 >/dev/null)"
+grep -qF '! sos update' <<< "$said"; check "the guard tells the agent to ask for ! sos update" $?
 
 echo "4. the stall rule"
 mkdir -p "$T/w"
