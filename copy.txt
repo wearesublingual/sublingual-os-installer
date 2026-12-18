@@ -175,6 +175,14 @@ fix.retry=Run this again. If it happens twice, send us the log.
 option.unknown=Unknown option: {1}
 option.no_stage=No stage called "{1}". The stages: {2}
 option.not_yet=sos {1} is designed, but not in this version yet.
+update.not_installed=The update didn't finish: Sublingual OS isn't installed on this Mac yet. Install it first, with the one-line command.
+update.moving=Updating Sublingual OS from {1} to {2}.
+update.moving_test=Updating Sublingual OS from {1} to a test build.
+update.done=Sublingual OS updated to {1}
+update.failed=The update didn't finish: {1} The log: {2}
+update.no_github=The newest release couldn't be found: GitHub didn't answer (is the computer online?).
+update.no_reason=The new version stopped before it could say why.
+update.needs_terminal=This one needs Terminal: open it and run ~/.local/bin/sos update
 
 # ── The installation show: in order, then from the top again ────────────────
 brand=Think things into existence.

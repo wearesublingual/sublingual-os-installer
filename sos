@@ -14,6 +14,8 @@
 #   sos install --stage NAME    run one stage alone (for testing)
 #   sos install --verbose       show the log on screen as well
 #   sos install --no-color      plain text
+#   sos update                  the newest release, then a rerun (unattended;
+#                               its last line says how it went)
 #
 # Bash 3.2 (the bash every Mac has): no bash 4 features. shellcheck clean.
 
@@ -219,8 +221,9 @@ load_paths() {
 # the background until the installer ends; on_exit stops it and forgets it.
 sudo_once() {
     sudo -n true 2>/dev/null && return 0
-    { : </dev/tty; } 2>/dev/null \
-        || abort permission "$(copy homebrew.no_keyboard)" "$(copy homebrew.no_keyboard.fix)"
+    # No keyboard to ask on (no terminal, as under ! sos update): stop with the
+    # fix that fits this Mac.
+    { : </dev/tty; } 2>/dev/null || abort permission "$(copy homebrew.no_keyboard)" "$(no_terminal_fix homebrew)"
     printf '\n  %s\n' "$(copy homebrew.password_note)"
     cursor_show
     # shellcheck disable=SC2024  # sudo reads the password from the keyboard: intended
@@ -229,6 +232,14 @@ sudo_once() {
     cursor_hide
     log "the Mac password was accepted"
     printf '\n'
+}
+
+# no_terminal_fix KIND: what to do when a question can't be asked. A first
+# install was started from Terminal; an update may have been started under `!`.
+no_terminal_fix() { # homebrew|key
+    if ! first_install; then printf '%s' "$(copy update.needs_terminal)"
+    elif [ "$1" = key ]; then printf '%s' "$(copy key.no_keyboard.fix)"
+    else printf '%s' "$(copy homebrew.no_keyboard.fix)"; fi
 }
 
 sudo_keepalive_start() {
@@ -415,14 +426,42 @@ tools_answer() {
     log "every tool answers: $(claude --version 2>/dev/null) · $(whisper-cli --version 2>&1 | head -1)"
 }
 
-# The folders: created only if missing; never touched if they're there.
+# The folders: created only if missing; never touched if they're there. Then
+# the sos command.
 stage_folders() {
     local d
     for d in "$HOME/decks" "$SOS_HOME" "$SOS_HOME/models"; do
         [ -d "$d" ] || { mkdir -p "$d" && log "created $d"; } \
             || abort permission "$(copy stop.cannot_create "$d")"
     done
+    sos_command || abort permission "$(copy stop.cannot_create "$HOME/.local/bin/sos")"
     ok "$(copy stage.folders.done)"
+}
+
+# sos_command: ~/.local/bin/sos, a short name for the installed installer, so
+# ! sos update works in a session (Claude Code's sessions search ~/.local/bin)
+# and ~/.local/bin/sos update in Terminal. A two-line script, not a link: sos
+# finds its own files beside itself, which a link in ~/.local/bin would break.
+# Written when missing or different; anything else already at that name is kept
+# in the backups first.
+# shellcheck disable=SC2016  # written literally: $HOME and $@ expand when it runs
+SOS_COMMAND='#!/bin/bash
+# Sublingual OS: the sos command (the installer writes it on every run).
+exec /bin/bash "$HOME/decks/.sos/sos/sos" "$@"'
+
+sos_command() {
+    local f="$HOME/.local/bin/sos"
+    [ ! -L "$f" ] && [ "$(cat "$f" 2>/dev/null)" = "$SOS_COMMAND" ] && [ -x "$f" ] && return 0
+    mkdir -p "$HOME/.local/bin" || return 1
+    if [ -e "$f" ] || [ -L "$f" ]; then
+        if ! grep -qs 'Sublingual OS: the sos command' "$f"; then
+            mkdir -p "$SOS_HOME/backups" && cp -P "$f" "$SOS_HOME/backups/sos-command.$(date '+%Y%m%d-%H%M%S')" || return 1
+            log "kept a copy of the earlier $f in the backups"
+        fi
+        rm -f "$f" || return 1
+    fi
+    printf '%s\n' "$SOS_COMMAND" > "$f" && chmod 755 "$f" || return 1
+    log "wrote $f"
 }
 
 # ── Remote sessions (asked up front, applied in Part 1's adapter stage) ────
@@ -736,7 +775,7 @@ stage_key() {
                 break ;;
         esac
     done
-    { : </dev/tty; } 2>/dev/null || abort permission "$(copy key.no_keyboard)" "$(copy key.no_keyboard.fix)"
+    { : </dev/tty; } 2>/dev/null || abort permission "$(copy key.no_keyboard)" "$(no_terminal_fix key)"
     # Say why we're asking again, when a saved key was just refused.
     [ "$old" -gt 0 ] && warn "$(copy key.replaced)"
 
@@ -1042,6 +1081,8 @@ run_stage() {
         fi
         log "failed: $name [$class] $cause"
         stop "$cause" "$fix"
+        # sos update's outcome line says why (it waits on this run).
+        [ -n "${SOS_OUTCOME:-}" ] && printf '%s%s\n' "$cause" "${fix:+ $fix}" > "$SOS_OUTCOME"
     fi
     rm -f "$STAGE_RESULT"; STAGE_RESULT=""
     CURRENT_STAGE=""
@@ -1077,11 +1118,69 @@ run_all() {
     return 0
 }
 
+# ── sos update ──────────────────────────────────────────────────────────────
+
+# The newest release of the installer, then a rerun: the installed bootstrap
+# (install.sh) fetches it, puts it in place of this folder and runs its
+# sos install, and this waits for it. Started by the operator only (Terminal,
+# or ! sos update in a session); the deck's settings refuse it to the agent.
+# Unattended: it asks nothing an installed Mac needs. Its last line says how it
+# went, in words, because under ! that line is what reaches the agent; a
+# failure exits non-zero. SOS_UPDATE_ARCHIVE (any URL install.sh accepts, e.g.
+# file://) skips the GitHub lookup: the bench's test build.
+SOS_RELEASES="https://github.com/wearesublingual/sublingual-os-installer"
+
+cmd_update() {
+    local tag url status why now outcome done_line failed_line no_reason
+    screen_init
+    if first_install; then printf '%s\n' "$(copy update.not_installed)"; return 1; fi
+    mkdir -p "$SOS_HOME" || { printf '%s\n' "$(copy stop.cannot_create "$SOS_HOME")"; return 1; }
+    log_header update
+    # Our words, read now: once the bootstrap has swapped the installer, this
+    # folder holds the new one's files.
+    done_line="$(copy update.done '%s')"; failed_line="$(copy update.failed '%s' "$SOS_LOG")"
+    no_reason="$(copy update.no_reason)"
+    if [ -n "${SOS_UPDATE_ARCHIVE:-}" ]; then
+        url="$SOS_UPDATE_ARCHIVE"
+        log "update: from the test build $url"
+        printf '%s\n' "$(copy update.moving_test "$SOS_VERSION")"
+    else
+        tag="$(GIT_TERMINAL_PROMPT=0 git ls-remote --tags --refs "$SOS_RELEASES.git" 2>>"$SOS_LOG" \
+               | awk -F/ '{ print $NF }' | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | sort -V | tail -1)"
+        if [ -z "$tag" ]; then
+            log "update: no release found on GitHub"
+            # shellcheck disable=SC2059  # the template is our own copy line
+            printf "$failed_line\n" "$(copy update.no_github)"; return 1
+        fi
+        url="$SOS_RELEASES/archive/refs/tags/$tag.tar.gz"
+        log "update: $SOS_VERSION → $tag"
+        printf '%s\n' "$(copy update.moving "$SOS_VERSION" "${tag#v}")"
+    fi
+    outcome="$(mktemp "$SOS_TMP/sos-outcome.XXXXXX")"
+    # Its error lines joined to its output, so a reader of either stream sees
+    # everything in order and this command's outcome line last. (Its questions
+    # use the terminal directly.)
+    SOS_OUTCOME="$outcome" SOS_ARCHIVE_URL="$url" /bin/bash "$SOS_DIR/install.sh" 2>&1
+    status=$?
+    why="$(cat "$outcome" 2>/dev/null)"; rm -f "$outcome"
+    if [ "$status" = 0 ]; then
+        now="$(awk -F= '$1 == "installer_version" { print $2 }' "$SOS_HOME/record" 2>/dev/null)"
+        log "update: done ($now)"
+        # shellcheck disable=SC2059
+        printf "$done_line\n" "${now:-?}"; return 0
+    fi
+    log "update: didn't finish (exit $status): ${why:-no reason given}"
+    # shellcheck disable=SC2059
+    printf "$failed_line\n" "${why:-$no_reason}"
+    return "$status"
+}
+
 # ── Stopping cleanly ────────────────────────────────────────────────────────
 
 on_interrupt() {
     trap - INT TERM
     log "stopped by Ctrl-C${CURRENT_STAGE:+ during $CURRENT_STAGE}"
+    [ -n "${SOS_OUTCOME:-}" ] && copy stop.interrupted > "$SOS_OUTCOME"
     cursor_show
     printf '\n\n  %s %s\n  %s\n' "$(copy stop.interrupted)" "$(copy stop.rerun)" "$(copy stop.log "$SOS_LOG")"
     exit 130
@@ -1100,7 +1199,7 @@ on_exit() {
 
 # ── Flags and the main call ─────────────────────────────────────────────────
 
-usage() { sed -n '2,17p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; }
+usage() { sed -n '2,19p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; }
 
 is_stage() {
     local s
@@ -1112,7 +1211,10 @@ main() {
     local cmd="install"
     case "${1:-}" in
         install) shift ;;
-        repair|update|doctor|uninstall)
+        update)
+            shift; [ $# -eq 0 ] || { printf '%s\n\n' "$(copy option.unknown "$1")"; usage; return 2; }
+            cmd_update; return $? ;;
+        repair|doctor|uninstall)
             printf '%s\n' "$(copy option.not_yet "$1")"; return 2 ;;
         -h|--help|help) usage; return 0 ;;
         --version|version) printf '%s\n' "$(copy version "$SOS_VERSION")"; return 0 ;;

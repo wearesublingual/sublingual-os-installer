@@ -21,6 +21,9 @@
 #      bench copy catches up; it can't reach any other repository
 #  13. remote sessions: asked only on a first install; a rerun leaves the
 #      setting as it is; the record says on or off
+#  14. sos update: refused when not installed; the outcome line last, in words,
+#      and the exit status; the real bootstrap swap; the sos command; the
+#      needs-Terminal line
 #
 # Everything runs in a throwaway folder; nothing on this Mac changes.
 # Full installs are tested on the bench (tests/bench, tests/drive).
@@ -163,6 +166,8 @@ echo "9. the Claude settings"
 s="$(adapters/claude-code/build-settings test-deck)"
 jq -e '.sandbox.enabled == true and .sandbox.allowUnsandboxedCommands == false
        and (.sandbox | has("filesystem") | not)
+       and (.permissions.deny | index("Bash(sos *)") and index("Bash(*/.sos/sos/sos *)")
+            and index("Bash(*/.sos/sos/install.sh *)") and index("Bash(*/bin/sos *)"))
        and .sandbox.network.allowedDomains == ["forge.wearesublingual.co"]
        and (.sandbox.excludedCommands | index("git push *"))
        and .permissions.blockReadsOutsideWorkingDirectories == true
@@ -323,6 +328,93 @@ out="$(rs_run "$r/on" "stage_adapter")"
 ! grep -qF "$q" <<< "$out" && [ "$(rs_rec "$r/on")" = on ] && jq -e '.remoteControlAtStartup == true and .theme == "dark"' "$r/on/.claude/settings.json" >/dev/null
 rc=$?; check "a rerun with it on: not asked, stays on" "$rc"
 [ "$(grep -c '^remote_sessions=' "$r/on/decks/.sos/record")" = 1 ]; rc=$?; check "the record keeps one remote_sessions line" "$rc"
+
+echo "14. sos update"
+# cmd_update against a stand-in installer folder (its install.sh plays the
+# bootstrap and the rerun), then the real bootstrap swapping in the packed
+# working folder (a dry run behind it), then the sos command and the
+# needs-Terminal line. Nothing reaches GitHub but one refused lookup.
+u="$T/update"
+last_says() { grep -q -- "$1" <<< "$(tail -1 <<< "$out")"; }   # the last line, matched (a pattern)
+last_has() { grep -qF -- "$1" <<< "$(tail -1 <<< "$out")"; }   # the last line, holding (plain text)
+up_home() { # HOME [installed]: a throwaway home, installed or not
+    mkdir -p "$1/decks/.sos/sos"; [ "${2:-}" = installed ] && printf 'installer_version=0.1.3\n' > "$1/decks/.sos/record"
+    return 0
+}
+fake_installer() { # HOME SCRIPT: a stand-in installed folder whose install.sh runs SCRIPT
+    mkdir -p "$1/fake"; cp sos copy.txt "$1/fake/"; cp -R lib "$1/fake/"
+    printf '#!/bin/bash\n%s\n' "$2" > "$1/fake/install.sh"
+}
+upd() { # HOME [ENV…]: sos update from the stand-in folder, no terminal
+    local h="$1"; shift
+    env HOME="$h" SOS_HOME="$h/decks/.sos" "$@" perl -MPOSIX -e 'POSIX::setsid(); exec @ARGV' /bin/bash "$h/fake/sos" update </dev/null 2>&1
+}
+up_home "$u/none"; fake_installer "$u/none" 'exit 0'
+out="$(upd "$u/none")"; rc=$?
+[ "$rc" != 0 ] && last_says "^The update didn't finish"; rc=$?; check "not installed: refused, in words" "$rc"
+up_home "$u/ok" installed
+# shellcheck disable=SC2016  # the stand-in's own script: it expands when it runs
+fake_installer "$u/ok" 'echo "$SOS_ARCHIVE_URL" > "$HOME/url"; printf "installer_version=9.9.9\n" > "$HOME/decks/.sos/record"; echo the rerun ran'
+out="$(upd "$u/ok" SOS_UPDATE_ARCHIVE=file:///test-build.tar.gz)"; rc=$?
+[ "$rc" = 0 ] && [ "$(tail -1 <<< "$out")" = "Sublingual OS updated to 9.9.9" ]; rc=$?; check "success: exit 0, the outcome line last" "$rc"
+grep -qx 'file:///test-build.tar.gz' "$u/ok/url"; check "the test build is handed to the bootstrap" $?
+up_home "$u/why" installed
+# shellcheck disable=SC2016
+fake_installer "$u/why" 'echo "The skills didn'"'"'t download." > "$SOS_OUTCOME"; exit 1'
+out="$(upd "$u/why" SOS_UPDATE_ARCHIVE=file:///x)"; rc=$?
+[ "$rc" != 0 ] && last_says "^The update didn't finish: The skills didn't download\. The log: "; rc=$?
+check "a failed rerun: non-zero, and the last line says why" "$rc"
+up_home "$u/dl" installed; fake_installer "$u/dl" 'exit 1'
+out="$(upd "$u/dl" SOS_UPDATE_ARCHIVE=file:///x)"; rc=$?
+nr="$(grep '^update.no_reason=' copy.txt | cut -d= -f2)"
+[ -n "$nr" ] && [ "$rc" != 0 ] && last_has "$nr"; rc=$?
+check "stopped with no reason given: non-zero, and says so (no guess)" "$rc"
+# The bootstrap's error lines come before the outcome, on one stream.
+up_home "$u/order" installed; fake_installer "$u/order" 'echo "bootstrap trouble" >&2; exit 1'
+out="$(env HOME="$u/order" SOS_HOME="$u/order/decks/.sos" SOS_UPDATE_ARCHIVE=file:///x perl -MPOSIX -e 'POSIX::setsid(); exec @ARGV' \
+    /bin/bash "$u/order/fake/sos" update </dev/null 2>/dev/null)"
+grep -q "bootstrap trouble" <<< "$out" && last_says "^The update didn't finish"; rc=$?
+check "the bootstrap's errors come first, the outcome line last" "$rc"
+# The real bootstrap: a release that isn't there says so, to the update too.
+up_home "$u/gone" installed; fake_installer "$u/gone" 'exit 0'; cp install.sh "$u/gone/fake/install.sh"
+echo installed > "$u/gone/decks/.sos/sos/marker"
+out="$(upd "$u/gone" SOS_UPDATE_ARCHIVE="file://$u/nowhere.tar.gz")"; rc=$?
+[ "$rc" != 0 ] && last_says "^The update didn't finish: Sublingual OS could not start: the release wasn't there\. The log: "; rc=$?
+check "a release that isn't there: the update says so" "$rc"
+: > "$u/empty.tar.gz"
+out="$(upd "$u/gone" SOS_UPDATE_ARCHIVE="file://$u/empty.tar.gz")"; rc=$?
+[ "$rc" != 0 ] && last_says "the release wasn't there"; rc=$?
+check "an empty archive: the same" "$rc"
+[ "$(cat "$u/gone/decks/.sos/sos/marker" 2>/dev/null)" = installed ]; rc=$?; check "and the installed installer is left as it was" "$rc"
+up_home "$u/gh" installed; fake_installer "$u/gh" 'exit 0'
+out="$(upd "$u/gh" https_proxy=http://127.0.0.1:9 HTTPS_PROXY=http://127.0.0.1:9 GIT_TERMINAL_PROMPT=0)"; rc=$?
+[ "$rc" != 0 ] && last_says "^The update didn't finish: The newest release couldn't be found"; rc=$?
+check "GitHub unreachable: non-zero, and says so" "$rc"
+# The real bootstrap, swapping in the packed working folder (then a dry run).
+up_home "$u/swap" installed; mkdir -p "$u/swap/decks/.sos/sos"; echo old > "$u/swap/decks/.sos/sos/sos"
+tests/bench pack "$u/build.tar.gz" >/dev/null 2>&1; check "the bench packs the working folder" $?
+out="$(HOME="$u/swap" SOS_HOME="$u/swap/decks/.sos" SOS_ARCHIVE_URL="file://$u/build.tar.gz" /bin/bash install.sh --dry-run </dev/null 2>&1)"
+cmp -s sos "$u/swap/decks/.sos/sos/sos" && grep -qi "dry run" <<< "$out"; rc=$?
+check "the bootstrap swaps in the build and runs it" "$rc"
+# The sos command: written, a real file, executable, forwarding; a rerun the same.
+h="$u/cmd"; mkdir -p "$h/decks/.sos/sos" "$h/.local/bin"
+printf '#!/bin/bash\necho "forwarded: $*"\n' > "$h/decks/.sos/sos/sos"
+ln -s /nowhere "$h/.local/bin/sos"
+HOME="$h" SOS_HOME="$h/decks/.sos" /bin/bash -c "source ./sos; sos_command" </dev/null >/dev/null 2>&1
+[ -f "$h/.local/bin/sos" ] && [ ! -L "$h/.local/bin/sos" ] && [ -x "$h/.local/bin/sos" ]; rc=$?; check "the sos command: a real file, executable" "$rc"
+[ "$(HOME="$h" "$h/.local/bin/sos" update now)" = "forwarded: update now" ]; rc=$?; check "it forwards to the installed installer" "$rc"
+[ -n "$(find "$h/decks/.sos/backups" -name 'sos-command.*' 2>/dev/null)" ]; rc=$?; check "what was there before is kept" "$rc"
+# No terminal: a first install says run it in Terminal; an installed Mac, the update's line.
+nt() { # HOME: sudo_once with no terminal and no cached password; prints the fix it stopped with
+    mkdir -p "$1/bin"; printf '#!/bin/sh\nexit 1\n' > "$1/bin/sudo"; chmod +x "$1/bin/sudo"
+    HOME="$1" SOS_HOME="$1/decks/.sos" PATH="$1/bin:$PATH" perl -MPOSIX -e 'POSIX::setsid(); exec @ARGV' /bin/bash -c \
+        "source ./sos; STAGE_RESULT='$1/result'; sudo_once" </dev/null >/dev/null 2>&1
+    cut -f3 "$1/result" 2>/dev/null
+}
+up_home "$u/nt1"; [ "$(nt "$u/nt1")" = "$(grep '^homebrew.no_keyboard.fix=' copy.txt | cut -d= -f2)" ]; rc=$?
+check "no terminal, first install: run it in Terminal" "$rc"
+up_home "$u/nt2" installed; [ "$(nt "$u/nt2")" = "$(grep '^update.needs_terminal=' copy.txt | cut -d= -f2)" ]; rc=$?
+check "no terminal, installed: this one needs Terminal" "$rc"
 
 echo
 if [ "$fail" = 0 ]; then echo "✓ all $pass checks pass"; else echo "✗ $fail of $((pass + fail)) checks failed"; exit 1; fi
