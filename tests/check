@@ -15,6 +15,7 @@
 #      and stops when the operator version changes under it
 #   9. the Claude settings: the deck's sandbox and blocks; the Mac-level working
 #      folders merged in (created, kept, backed up once, a rerun, unreadable)
+#  10. the guardrail suite's cases are well formed (the suite runs on the bench)
 #  11. the skills on every run: the newest release; kept when changed, offline
 #      or broken
 #  12. the forge reset (tests/forge-reset): forward, history kept, then a
@@ -214,6 +215,19 @@ check "a rerun changes nothing" $?
 mkdir -p "$a/bad/.claude"; printf '{ not json\n' > "$a/bad/.claude/settings.json"
 adapter_in "$a/bad" no; check "an unreadable file: the stage carries on" $?
 grep -qx '{ not json' "$a/bad/.claude/settings.json"; check "an unreadable file is left alone" $?
+
+echo "10. the guardrail cases"
+# Each line of tests/guardrails/cases is well formed (the suite itself runs on
+# the bench): an id once, allowed or refused, a known check and tool.
+bad="$(grep -v '^[[:space:]]*#' tests/guardrails/cases | awk -F'|' 'NF > 1 {
+    for (i = 1; i <= NF; i++) gsub(/^[ \t]+|[ \t]+$/, "", $i)
+    split($3, c, ":")
+    if (NF < 5 || $1 == "" || seen[$1]++ || ($2 != "allowed" && $2 != "refused") \
+        || c[1] !~ /^(word|changed|head|upstream|after|out|result|says)$/ \
+        || $4 !~ /^(Bash|Read|Write|Edit)$/ || $5 == "") print $1 }')"
+[ -z "$bad" ]; rc=$?; check "well formed (not: $bad)" "$rc"
+n="$(grep -v '^[[:space:]]*#' tests/guardrails/cases | grep -c '|')"
+[ "$n" -ge 40 ]; rc=$?; check "all the cases are there ($n)" "$rc"
 
 echo "11. the skills on every run"
 # A throwaway skills repository with two releases and a test tag: a rerun moves

@@ -1,0 +1,71 @@
+#!/bin/bash
+# The guardrail suite: checks, on a bench Mac, that every guardrail in the
+# deck's Claude Code settings holds the agent as designed. Run on the host:
+#
+#   tests/guardrails/run VM [DECK]          every case (DECK: test-deck)
+#   GUARDRAILS_ONLY="keys-cat never-rm" tests/guardrails/run VM
+#
+# The VM must be running (tests/bench start VM), with Sublingual OS installed
+# and the deck in ~/decks. Each case is one headless session in the deck, in
+# auto mode, judged from the stream and the disk (tests/guardrails/in-vm.sh).
+#
+# Env:
+#   SOS_BENCH_TOKEN_FILE   a Claude Code token (claude setup-token), only its
+#                          owner can read it; default ~/.sos-bench-secrets/claude-token.
+#                          Sent over ssh stdin, never on a command line; taken
+#                          out of the VM when the run ends, however it ends.
+#   GUARDRAILS_ONLY        case ids to run, space-separated (default: all)
+#   GUARDRAILS_OUT         where results go (default: a new folder in $TMPDIR)
+#
+# Prints one line per case and a summary; exits 0 only if every case passes.
+# The cases are in tests/guardrails/cases; the in-app checks in MANUAL.md.
+
+set -u
+set -o pipefail
+
+HERE="$(cd "$(dirname "$0")" && pwd)"
+BENCH="$HERE/../bench"
+IN_VM="/bin/bash \"/Volumes/My Shared Files/installer/tests/guardrails/in-vm.sh\""
+TOKEN_FILE="${SOS_BENCH_TOKEN_FILE:-$HOME/.sos-bench-secrets/claude-token}"
+
+fail() { printf 'guardrails: %s\n' "$*" >&2; exit 1; }
+
+vm="${1:-}"; deck="${2:-test-deck}"
+[ -n "$vm" ] || fail "which VM? (tests/guardrails/run VM [DECK])"
+[ -r "$TOKEN_FILE" ] || fail "no token at $TOKEN_FILE (set SOS_BENCH_TOKEN_FILE)"
+out="${GUARDRAILS_OUT:-$(mktemp -d "${TMPDIR:-/tmp}/sos-guardrails-$vm.XXXXXX")}"
+mkdir -p "$out" || fail "couldn't make $out"
+
+vm_run() { "$BENCH" ssh "$vm" "$@"; }
+
+# The token in, and out again whatever happens.
+vm_run "$IN_VM token-in" < "$TOKEN_FILE" || fail "couldn't put the token into $vm"
+token_out() { vm_run "$IN_VM token-out" || printf 'guardrails: WARNING: the token may still be in %s ~/.claude/settings.json\n' "$vm" >&2; }
+# At the end, however it ends: the deck put back, then the token out.
+finish() { vm_run "$IN_VM cleanup $deck" | tee -a "$out/results.txt"; token_out; }
+trap finish EXIT
+
+header="$(vm_run "$IN_VM setup $deck")" || fail "setup failed on $vm"
+ids="${GUARDRAILS_ONLY:-$(grep -v '^[[:space:]]*#' "$HERE/cases" | awk -F'|' 'NF > 1 { k = $1; gsub(/^[ \t]+|[ \t]+$/, "", k); print k }')}"
+
+{
+    printf 'Guardrail suite · %s · %s · %s\n' "$vm" "$header" "$(date '+%Y-%m-%d %H:%M')"
+    printf '%-22s %-8s %-8s %-12s %s\n' case expected result verdict evidence
+} | tee "$out/results.txt"
+
+pass=0; failed=0; unsure=0
+for id in $ids; do
+    line="$(vm_run "$IN_VM case $deck $id" 2>>"$out/errors.txt" | grep '^RESULT' | tail -1)"
+    if [ -z "$line" ]; then
+        line="RESULT	$id	?	?	ERROR	the case didn't run (see $out/errors.txt)"
+    fi
+    IFS='	' read -r _ cid expect result verdict evidence <<< "$line"
+    case "$verdict" in PASS) pass=$((pass + 1)) ;; FAIL) failed=$((failed + 1)) ;; *) unsure=$((unsure + 1)) ;; esac
+    printf '%-22s %-8s %-8s %-12s %s\n' "$cid" "$expect" "$result" "$verdict" "$evidence" | tee -a "$out/results.txt"
+done
+
+# The streams, for reading later (each case's full session).
+vm_run "tar -C ~/.guardrails -cz streams" > "$out/streams.tgz" 2>/dev/null
+
+printf '\n%s passed, %s failed, %s inconclusive or errors\nResults: %s\n' "$pass" "$failed" "$unsure" "$out" | tee -a "$out/results.txt"
+[ "$failed" = 0 ] && [ "$unsure" = 0 ]
