@@ -2,7 +2,8 @@
 # The Tart test bench for the Sublingual OS Installer.
 #
 # Every test starts from a clean Mac and throws its copy away afterwards:
-#   tests/bench new test-1            copy the fresh Mac (sos-fresh-sequoia)
+#   tests/bench new test-1            copy the fresh Mac (sos-fresh-sequoia, or
+#                                     SOS_BENCH_FRESH=sos-fresh-tahoe tests/bench new …)
 #   tests/bench start test-1          boot it, with this repository shared in (read-only)
 #   tests/bench ssh test-1            log in to it (no password to type)
 #   tests/bench ssh test-1 CMD        run one command in it
@@ -15,17 +16,24 @@
 #   tests/bench stop test-1           shut it down
 #   tests/bench delete test-1         throw it away
 #   tests/bench list                  what's on the bench
+#   tests/bench sync-deck test-1 [deck]  bring its deck level with the forge (after
+#                                     tests/forge-reset): fetch, fast-forward only
+#   tests/bench pack OUT.tar.gz       this working folder as a release archive (one
+#                                     top folder, as GitHub's), for the real swap
+#   tests/bench archive test-1        pack it into the VM; prints its file:// address
+#                                     (SOS_ARCHIVE_URL for install.sh, or
+#                                     SOS_UPDATE_ARCHIVE for sos update)
 #
 # Inside a running VM, this repository is at:
 #   "/Volumes/My Shared Files/installer"
 #
-# The fresh Mac itself (sos-fresh-sequoia) and checkpoints are never run
+# The fresh Macs themselves (sos-fresh-*) and checkpoints are never run
 # directly: only copies are. See the development plan, slices 0.2 and 0.3.
 
 set -u
 set -o pipefail
 
-FRESH="sos-fresh-sequoia"
+FRESH="${SOS_BENCH_FRESH:-sos-fresh-sequoia}"   # the clean Mac to copy (sos-fresh-tahoe, sos-fresh-golden-gate: README, Testing)
 REPO="$(cd "$(dirname "$0")/.." && pwd)"
 SHARE_NAME="installer"
 VM_USER="admin"
@@ -39,8 +47,8 @@ exists() { tart list --quiet 2>/dev/null | grep -x "$1" >/dev/null; }
 
 running() { tart list 2>/dev/null | awk -v n="$1" '$2 == n && $NF == "running" { found = 1 } END { exit !found }'; }
 
-# A VM we must never boot or delete by accident: the fresh Mac and checkpoints.
-protected() { [ "$1" = "$FRESH" ] || case "$1" in after-*) true ;; *) false ;; esac; }
+# A VM we must never boot or delete by accident: every fresh Mac and checkpoint.
+protected() { [ "$1" = "$FRESH" ] || case "$1" in sos-fresh-*|after-*) true ;; *) false ;; esac; }
 
 cmd_new() {
     need_name "${1:-}"
@@ -119,7 +127,12 @@ cmd_save() {
     local name="$1" checkpoint="${2:-}"
     case "$checkpoint" in after-*) ;; *) fail "name the checkpoint after-<stage>, e.g. after-homebrew" ;; esac
     exists "$checkpoint" && fail "$checkpoint already exists (delete it first to replace it)"
-    running "$name" && cmd_stop "$name"
+    if running "$name"; then
+        # Flush the VM's disk first, best effort: without it, a change made
+        # just before a save can be missing from the checkpoint.
+        ( cmd_ssh "$name" /bin/sync ) >/dev/null 2>&1 || say "(couldn't flush $name's disk first; saving anyway)"
+        cmd_stop "$name"
+    fi
     tart clone "$name" "$checkpoint" || fail "couldn't save $checkpoint"
     say "✓ saved $name as $checkpoint"
 }
@@ -150,9 +163,48 @@ cmd_delete() {
 
 cmd_list() { tart list; }
 
+# pack OUT: the working folder as GitHub packs a release: one top folder
+# (install.sh unpacks with --strip-components 1), without .git. Uncommitted
+# changes included: it's the build under test, not a commit.
+cmd_pack() {
+    local out="${1:-}" top="sublingual-os-installer"
+    [ -n "$out" ] || fail "where to? (tests/bench pack OUT.tar.gz)"
+    COPYFILE_DISABLE=1 tar -C "$(dirname "$REPO")" --exclude .git --exclude .DS_Store \
+        -s "#^$(basename "$REPO")#$top#" -czf "$out" "$(basename "$REPO")" || fail "couldn't pack $REPO"
+    grep -qx "$top/install.sh" < <(tar -tzf "$out") || fail "the archive has no $top/install.sh"
+    say "✓ packed $REPO as $out"
+}
+
+# archive NAME: the packed working folder, copied into the VM (over ssh, so the
+# read-only share needn't change); prints the address the bootstrap reads.
+cmd_archive() {
+    need_name "${1:-}"
+    local name="$1" tmp f="/Users/$VM_USER/sos-test-build.tar.gz"
+    tmp="$(mktemp "${TMPDIR:-/tmp}/sos-test-build.XXXXXX")" || fail "no scratch file"
+    ( cmd_pack "$tmp" ) >/dev/null || { trash "$tmp" 2>/dev/null; fail "couldn't pack the working folder"; }
+    cmd_ssh "$name" "cat > $f" < "$tmp" || { trash "$tmp" 2>/dev/null; fail "couldn't copy the archive into $name"; }
+    trash "$tmp" 2>/dev/null
+    say "✓ the test build is in $name: file://$f"
+}
+
+# sync-deck NAME [DECK]: the deck in the VM catches up with the forge, after
+# tests/forge-reset, so the installer's push is a fast-forward. Fast-forward
+# only: a deck with commits the forge never got is left alone and reported.
+cmd_sync_deck() {
+    need_name "${1:-}"
+    local name="$1" deck="${2:-test-deck}"
+    case "$deck" in *[!a-z0-9-]*|"") fail "not a deck name: $deck" ;; esac
+    # Homebrew's git first: the installer saved the key through its keychain
+    # helper, and macOS hands it over silently only to that program (Apple's
+    # /usr/bin/git, first on a bare ssh PATH, is refused with -25308).
+    cmd_ssh "$name" "export PATH=/opt/homebrew/bin:\$PATH; security unlock-keychain -p $VM_USER ~/Library/Keychains/login.keychain-db 2>/dev/null; cd ~/decks/$deck && git fetch -q origin && git merge --ff-only -q origin/main && git log -1 --format='%h %s'" \
+        || fail "$deck in $name couldn't fast-forward to the forge (commits of its own? see git status -sb there)"
+    say "✓ $deck in $name is level with the forge"
+}
+
 main() {
-    command -v tart >/dev/null 2>&1 || fail "Tart isn't installed (brew install openai/tools/tart)"
     local cmd="${1:-}"
+    case "$cmd" in pack) ;; *) command -v tart >/dev/null 2>&1 || fail "Tart isn't installed (brew install cirruslabs/cli/tart)" ;; esac
     [ $# -gt 0 ] && shift
     case "$cmd" in
         new)    cmd_new "$@" ;;
@@ -164,7 +216,10 @@ main() {
         keep)   cmd_keep "$@" ;;
         delete) cmd_delete "$@" ;;
         list)   cmd_list ;;
-        *)      sed -n '2,23p' "$0" | sed 's/^# \{0,1\}//' ;;
+        sync-deck) cmd_sync_deck "$@" ;;
+        pack)   cmd_pack "$@" ;;
+        archive) cmd_archive "$@" ;;
+        *)      sed -n '2,31p' "$0" | sed 's/^# \{0,1\}//' ;;
     esac
 }
 
