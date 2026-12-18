@@ -17,6 +17,8 @@
 #      folders merged in (created, kept, backed up once, a rerun, unreadable)
 #  11. the skills on every run: the newest release; kept when changed, offline
 #      or broken
+#  12. the forge reset (tests/forge-reset): forward, history kept, then a
+#      bench copy catches up; it can't reach any other repository
 #  13. remote sessions: asked only on a first install; a rerun leaves the
 #      setting as it is; the record says on or off
 #
@@ -238,6 +240,51 @@ rc=$?; check "offline: kept as they are, and the run carries on" "$rc"
 old_skills "$k/bad"; skills_in "$k/bad"; rc=$?; [ "$rc" = 0 ] && [ "$(at "$k/bad")" = v0.1.1 ]
 rc=$?; check "a release that fails its check is undone" "$rc"
 grep -qx 'skills_tag=v0.1.1' "$k/bad/decks/.sos/record"; check "and the record says so" $?
+
+echo "12. the forge reset"
+# tests/forge-reset against a local stand-in for the forge: the baseline's
+# content comes back as a fast-forward (history kept), and a bench Mac's old
+# copy then catches up with a fast-forward of its own.
+f="$T/forge"; mkdir -p "$f"
+gq() { git -c user.name=t -c user.email=t@t "$@" >/dev/null 2>&1; }
+gq init -q --bare -b main "$f/test-deck.git"
+gq clone -q "$f/test-deck.git" "$f/mac"
+( cd "$f/mac" && echo v012 > notes.md && gq add . && gq commit -qm baseline && gq push -q origin main )
+base="$(git -C "$f/mac" rev-parse HEAD)"
+gq clone -q "$f/test-deck.git" "$f/other"
+( cd "$f/other" && echo later > notes.md && echo x > extra.md && gq add . && gq commit -qm "another bench run" && gq push -q origin main )
+before="$(git -C "$f/test-deck.git" rev-parse main)"
+reset() { SOS_FORGE_RESET_TEST_URL="file://$f/test-deck.git" tests/forge-reset "$@" >/dev/null 2>&1; }
+reset --tag-baseline "$base" --dry-run; git -C "$f/test-deck.git" rev-parse -q --verify bench-baseline >/dev/null
+rc=$?; check "--dry-run, wherever it's written, pushes nothing" "$(( rc != 0 ? 0 : 1 ))"
+reset --tag-baseline "$base"; [ "$(git -C "$f/test-deck.git" rev-parse bench-baseline)" = "$base" ]; rc=$?
+check "the baseline is tagged" "$rc"
+reset; after="$(git -C "$f/test-deck.git" rev-parse main)"
+[ "$(git -C "$f/test-deck.git" rev-parse "$after^{tree}")" = "$(git -C "$f/test-deck.git" rev-parse "$base^{tree}")" ]; rc=$?
+check "main holds the baseline's content again" "$rc"
+git -C "$f/test-deck.git" merge-base --is-ancestor "$before" "$after"; check "as a fast-forward: no history lost" $?
+( cd "$f/other" && git pull -q --ff-only >/dev/null 2>&1; echo again > notes.md && gq commit -qam "a later run" && gq push -q origin main )
+moved="$(git -C "$f/test-deck.git" rev-parse main)"
+reset --dry-run; [ "$(git -C "$f/test-deck.git" rev-parse main)" = "$moved" ]; rc=$?; check "a dry reset pushes nothing" "$rc"
+reset; after="$(git -C "$f/test-deck.git" rev-parse main)"
+reset; [ "$(git -C "$f/test-deck.git" rev-parse main)" = "$after" ]; rc=$?; check "a second reset changes nothing" "$rc"
+( cd "$f/mac" && git fetch -q origin && git merge --ff-only -q origin/main ) >/dev/null 2>&1 && [ "$(cat "$f/mac/notes.md")" = v012 ] && [ ! -e "$f/mac/extra.md" ]
+rc=$?; check "an old bench copy catches up by fast-forward, at the baseline" "$rc"
+# Per-checkpoint tags: --tag NAME SHA, then --to NAME brings that state's
+# content back; a missing tag is refused, and a tag never moves.
+reset --tag bench-v013-test "$before"; [ "$(git -C "$f/test-deck.git" rev-parse bench-v013-test)" = "$before" ]; rc=$?
+check "--tag NAME SHA tags a checkpoint's state" "$rc"
+reset --to bench-v013-test; now="$(git -C "$f/test-deck.git" rev-parse main)"
+[ "$(git -C "$f/test-deck.git" rev-parse "$now^{tree}")" = "$(git -C "$f/test-deck.git" rev-parse "$before^{tree}")" ] \
+    && git -C "$f/test-deck.git" merge-base --is-ancestor "$after" "$now"; rc=$?
+check "--to NAME brings that state's content back, as a fast-forward" "$rc"
+reset --to bench-nope; rc=$?; [ "$rc" != 0 ] && [ "$(git -C "$f/test-deck.git" rev-parse main)" = "$now" ]; rc=$?
+check "a missing tag is refused, main untouched" "$rc"
+reset --tag bench-v013-test "$base"; rc=$?; [ "$rc" != 0 ] && [ "$(git -C "$f/test-deck.git" rev-parse bench-v013-test)" = "$before" ]; rc=$?
+check "an existing tag never moves" "$rc"
+reset --to v0.1.4; rc=$?; check "only bench tags (never a release tag)" "$(( rc != 0 ? 0 : 1 ))"
+SOS_FORGE_RESET_TEST_URL="https://forge.wearesublingual.co/sublingual/someone-deck.git" tests/forge-reset --dry-run >/dev/null 2>&1
+rc=$?; check "it can't be pointed at another repository" "$(( rc != 0 ? 0 : 1 ))"
 
 echo "13. remote sessions"
 # Asked only on a first install (no installer_version in the record); a rerun

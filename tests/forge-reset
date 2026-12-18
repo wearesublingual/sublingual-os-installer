@@ -1,0 +1,118 @@
+#!/bin/bash
+# Resets the bench's test deck on the forge, forward: one new commit on top of
+# its main whose content is exactly a tagged state's, pushed as an ordinary
+# fast-forward. The forge's history is never rewritten (no force push, no
+# deleted branch); what's reset is the deck's content. Run on the host before
+# each bench run, then bring each bench Mac's copy level with
+# tests/bench sync-deck VM.
+#
+#   tests/forge-reset                      reset main to bench-baseline's content
+#                                          (the v0.1.2 deck: fresh-install runs)
+#   tests/forge-reset --to TAG             reset main to TAG's content (a saved
+#                                          checkpoint's deck, e.g. bench-v013-tahoe)
+#   tests/forge-reset --tag NAME SHA       once per checkpoint: tag SHA (a commit
+#                                          in main's history) as NAME (bench-…) and
+#                                          push the tag; a tag never moves
+#   tests/forge-reset --tag-baseline SHA   the same, as bench-baseline
+#   --dry-run, anywhere: say what it would do; push nothing
+#
+# It works on sublingual/test-deck only: the address is fixed here, not an
+# argument. The credential is the test operator's key, read from a file only
+# its owner can read (SOS_BENCH_FORGE_KEY_FILE, default
+# ~/.sos-bench-secrets/forge-key) by git's askpass, never on a command line;
+# the Mac's keychain is never asked, so it can't push as anyone else.
+#
+# One bench run at a time against the test deck: a reset during another
+# Mac's run would break that run.
+
+set -u
+set -o pipefail
+
+URL="https://forge.wearesublingual.co/sublingual/test-deck.git"
+# The quick checks (tests/check) point it at a local repository; nothing else can.
+case "${SOS_FORGE_RESET_TEST_URL:-}" in
+    "") ;;
+    file://*) URL="$SOS_FORGE_RESET_TEST_URL" ;;
+    *) printf 'forge-reset: SOS_FORGE_RESET_TEST_URL must be a file:// address\n' >&2; exit 1 ;;
+esac
+TAG="bench-baseline"
+KEY_FILE="${SOS_BENCH_FORGE_KEY_FILE:-$HOME/.sos-bench-secrets/forge-key}"
+
+say()  { printf '%s\n' "$*"; }
+fail() { printf 'forge-reset: %s\n' "$*" >&2; exit 1; }
+
+dry=no; tag_sha=""; new_tag=""
+# Options in any order: --dry-run counts wherever it is written.
+usage() { sed -n '2,26p' "$0" | sed 's/^# \{0,1\}//'; exit 1; }
+while [ $# -gt 0 ]; do
+    case "$1" in
+        --dry-run) dry=yes; shift ;;
+        --to)
+            TAG="${2:-}"; [ -n "$TAG" ] || usage
+            shift 2 ;;
+        --tag)
+            new_tag="${2:-}"; tag_sha="${3:-}"
+            case "$tag_sha" in ""|-*) fail "which commit? (--tag NAME SHA)" ;; esac
+            shift 3 ;;
+        --tag-baseline)
+            new_tag="$TAG"; tag_sha="${2:-}"
+            case "$tag_sha" in ""|-*) fail "which commit? (--tag-baseline SHA)" ;; esac
+            shift 2 ;;
+        *) usage ;;
+    esac
+done
+# Only the bench's own tags: a release tag can never be made or reset to here.
+for t in "$TAG" $new_tag; do
+    case "$t" in bench-[a-z0-9]*) case "$t" in *[!a-z0-9-]*) fail "not a bench tag: $t" ;; esac ;; *) fail "not a bench tag: $t (bench-…)" ;; esac
+done
+[ -n "$new_tag" ] && TAG="$new_tag"
+
+tmp="$(mktemp -d "${TMPDIR:-/tmp}/forge-reset.XXXXXX")" || fail "couldn't make a scratch folder"
+cleanup() { trash "$tmp" 2>/dev/null || say "(scratch folder left at $tmp)"; }
+trap cleanup EXIT
+
+# git, with no credential helper (never the Mac's keychain) and, for the forge,
+# the test operator's key through askpass.
+case "$URL" in
+    https://*)
+        [ -r "$KEY_FILE" ] || fail "no key at $KEY_FILE (set SOS_BENCH_FORGE_KEY_FILE)"
+        user="$(printf 'Authorization: token %s\n' "$(cat "$KEY_FILE")" \
+            | curl -fsS -H @- "https://forge.wearesublingual.co/api/v1/user" | jq -r .login)" \
+            && [ -n "$user" ] && [ "$user" != null ] || fail "the forge didn't accept the key"
+        # shellcheck disable=SC2016  # $1 is the askpass prompt, read when git runs it
+        printf '#!/bin/sh\ncase "$1" in Username*) echo "%s" ;; *) cat "%s" ;; esac\n' "$user" "$KEY_FILE" > "$tmp/askpass"
+        chmod 700 "$tmp/askpass"
+        export GIT_ASKPASS="$tmp/askpass" ;;
+esac
+export GIT_TERMINAL_PROMPT=0
+g() { git -c credential.helper= -C "$tmp/deck.git" "$@"; }
+
+git -c credential.helper= clone -q --bare "$URL" "$tmp/deck.git" || fail "couldn't fetch the test deck"
+main="$(g rev-parse --verify -q refs/heads/main)" || fail "the test deck has no main"
+
+if [ -n "$tag_sha" ]; then
+    sha="$(g rev-parse --verify -q "$tag_sha^{commit}")" || fail "no commit $tag_sha in the test deck"
+    g merge-base --is-ancestor "$sha" "$main" || fail "$tag_sha isn't in main's history"
+    if old="$(g rev-parse --verify -q "refs/tags/$TAG^{commit}")"; then
+        [ "$old" = "$sha" ] && { say "✓ $TAG is already $sha"; exit 0; }
+        fail "$TAG already exists, at $old: delete it on the forge first to move it"
+    fi
+    g tag "$TAG" "$sha" || fail "couldn't tag $sha"
+    [ "$dry" = no ] || { say "would push $TAG at $sha"; exit 0; }
+    g push -q origin "refs/tags/$TAG" || fail "couldn't push $TAG"
+    say "✓ $TAG is $sha, on the forge"
+    exit 0
+fi
+
+base_tree="$(g rev-parse --verify -q "refs/tags/$TAG^{tree}")" \
+    || fail "no $TAG on the forge (tests/forge-reset --tag $TAG SHA, once)"
+if [ "$(g rev-parse "$main^{tree}")" = "$base_tree" ]; then
+    say "✓ the test deck already holds $TAG's content (main at ${main:0:9})"; exit 0
+fi
+new="$(GIT_AUTHOR_NAME="Sublingual OS bench" GIT_AUTHOR_EMAIL="bench@invalid" \
+       GIT_COMMITTER_NAME="Sublingual OS bench" GIT_COMMITTER_EMAIL="bench@invalid" \
+       g commit-tree "$base_tree" -p "$main" -m "bench: reset to $TAG")" || fail "couldn't make the reset commit"
+if [ "$dry" = yes ]; then say "would push ${new:0:9} on top of ${main:0:9} (main's content back to $TAG)"; exit 0; fi
+g push -q origin "$new:refs/heads/main" || fail "the push was refused (another bench run pushed meanwhile? run it again)"
+say "✓ the test deck is back to $TAG's content: main ${main:0:9} → ${new:0:9}"
+say "  bring each bench Mac level before its run: tests/bench sync-deck VM"
