@@ -15,6 +15,8 @@
 #      and stops when the operator version changes under it
 #   9. the Claude settings: the deck's sandbox and blocks; the Mac-level working
 #      folders merged in (created, kept, backed up once, a rerun, unreadable)
+#  13. remote sessions: asked only on a first install; a rerun leaves the
+#      setting as it is; the record says on or off
 #
 # Everything runs in a throwaway folder; nothing on this Mac changes.
 # Full installs are tested on the bench (tests/bench, tests/drive).
@@ -165,8 +167,8 @@ check "the deck's sandbox and blocks" $?
 # The Mac-level file: the guardrails' folders merged in for everyone (working
 # folders, the sandbox's reads and its write), the operator's own settings kept
 # and backed up once, an unreadable file left alone.
-adapter_in() { # HOME PHONE (yes or no): the adapter stage in a throwaway home
-    mkdir -p "$1"; printf 'phone=%s\n' "$2" > "$1/answers"
+adapter_in() { # HOME ANSWER (yes, no or keep): the adapter stage in a throwaway home
+    mkdir -p "$1"; printf 'remote_sessions=%s\n' "$2" > "$1/answers"
     HOME="$1" SOS_HOME="$1/decks/.sos" /bin/bash -c \
         "source ./sos; mkdir -p \"\$SOS_HOME\"; SOS_ANSWERS='$1/answers'; stage_adapter" </dev/null >/dev/null 2>&1
 }
@@ -180,10 +182,10 @@ ours() { # FILE: holds all of the guardrails' Mac-level folders
 a="$T/adapter"
 adapter_in "$a/new-no" no; check "no file: the stage passes" $?
 ours "$a/new-no/.claude/settings.json" && jq -e '(.permissions.additionalDirectories | length) == 2 and (has("remoteControlAtStartup") | not)' \
-    "$a/new-no/.claude/settings.json" >/dev/null 2>&1; check "no file, phone no: created with the folders" $?
+    "$a/new-no/.claude/settings.json" >/dev/null 2>&1; check "no file, remote sessions no: created with the folders" $?
 adapter_in "$a/new-yes" yes
 ours "$a/new-yes/.claude/settings.json" && jq -e '.remoteControlAtStartup == true' \
-    "$a/new-yes/.claude/settings.json" >/dev/null 2>&1; check "no file, phone yes: the folders and remote sessions on" $?
+    "$a/new-yes/.claude/settings.json" >/dev/null 2>&1; check "no file, remote sessions yes: the folders and remote sessions on" $?
 [ "$(backups "$a/new-yes")" = 0 ]; rc=$?; check "no file: nothing to back up" "$rc"
 mkdir -p "$a/own/.claude"
 printf '{"theme":"dark","permissions":{"allow":["Bash(ls)"],"additionalDirectories":["~/Work","~/Alpha","~/Work"]},"sandbox":{"filesystem":{"allowRead":["~/Notes"]}}}\n' > "$a/own/.claude/settings.json"
@@ -203,6 +205,44 @@ check "a rerun changes nothing" $?
 mkdir -p "$a/bad/.claude"; printf '{ not json\n' > "$a/bad/.claude/settings.json"
 adapter_in "$a/bad" no; check "an unreadable file: the stage carries on" $?
 grep -qx '{ not json' "$a/bad/.claude/settings.json"; check "an unreadable file is left alone" $?
+
+echo "13. remote sessions"
+# Asked only on a first install (no installer_version in the record); a rerun
+# never asks, leaves the setting exactly as it is, and the record says where it
+# stands each run. The question is found by its text; a pseudo-terminal
+# (script) answers it, and setsid takes the terminal away.
+q="$(grep '^adapter.question=' copy.txt | cut -d= -f2 | cut -c1-40)"
+rs_home() { # HOME FIRST|RERUN SETTING(on|off|none): a throwaway home as a first install or a rerun
+    mkdir -p "$1/decks/.sos" "$1/.claude"; : > "$1/answers"
+    [ "$2" = RERUN ] && printf 'installer_version=0.1.3\nremote_sessions=stale\n' > "$1/decks/.sos/record"
+    case "$3" in
+        on)  printf '{"remoteControlAtStartup":true,"theme":"dark"}\n' > "$1/.claude/settings.json" ;;
+        off) printf '{"theme":"dark"}\n' > "$1/.claude/settings.json" ;;
+    esac
+}
+rs_run() { # HOME FUNCTION: run it in that home, with no terminal at all
+    HOME="$1" SOS_HOME="$1/decks/.sos" perl -MPOSIX -e 'POSIX::setsid(); exec @ARGV' /bin/bash -c \
+        "source ./sos; SOS_ANSWERS='$1/answers'; $2" </dev/null 2>&1
+}
+rs_rec() { awk -F= '$1 == "remote_sessions" { print $2 }' "$1/decks/.sos/record" 2>/dev/null; }
+r="$T/remote"
+rs_home "$r/ask" FIRST none
+out="$( { sleep 1; printf 'yes\n'; sleep 2; } | HOME="$r/ask" SOS_HOME="$r/ask/decks/.sos" script -q /dev/null /bin/bash -c \
+    "source ./sos; SOS_ANSWERS='$r/ask/answers'; ask_remote_sessions" 2>&1)"
+grep -qF "$q" <<< "$out" && grep -qx 'remote_sessions=yes' "$r/ask/answers"; check "a first install asks" $?
+rs_home "$r/tty" FIRST none
+out="$(rs_run "$r/tty" "stage_adapter")"
+[ "$(rs_rec "$r/tty")" = off ] && [ "$(jq -r '.remoteControlAtStartup // false' "$r/tty/.claude/settings.json")" = false ]
+rc=$?; check "a first install with no terminal: off" "$rc"
+rs_home "$r/off" RERUN off
+out="$(rs_run "$r/off" "stage_adapter")"
+! grep -qF "$q" <<< "$out" && [ "$(rs_rec "$r/off")" = off ] && [ "$(jq -r '.remoteControlAtStartup // false' "$r/off/.claude/settings.json")" = false ]
+rc=$?; check "a rerun with it off: not asked, stays off" "$rc"
+rs_home "$r/on" RERUN on
+out="$(rs_run "$r/on" "stage_adapter")"
+! grep -qF "$q" <<< "$out" && [ "$(rs_rec "$r/on")" = on ] && jq -e '.remoteControlAtStartup == true and .theme == "dark"' "$r/on/.claude/settings.json" >/dev/null
+rc=$?; check "a rerun with it on: not asked, stays on" "$rc"
+[ "$(grep -c '^remote_sessions=' "$r/on/decks/.sos/record")" = 1 ]; rc=$?; check "the record keeps one remote_sessions line" "$rc"
 
 echo
 if [ "$fail" = 0 ]; then echo "✓ all $pass checks pass"; else echo "✗ $fail of $((pass + fail)) checks failed"; exit 1; fi

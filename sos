@@ -193,7 +193,7 @@ stage_plan() {
     [ "$DRY_RUN" = 1 ] && return 0
     wait_return "$(copy plan.return)"
     log "the operator pressed Return to begin"
-    ask_phone
+    ask_remote_sessions
 }
 
 # ── Homebrew, and the Mac password ──────────────────────────────────────────
@@ -302,6 +302,17 @@ record_set() {
     local rec="$SOS_HOME/record"
     grep -qs "^$1=" "$rec" || printf '%s=%s\n' "$1" "$2" >> "$rec"
 }
+
+# record_put KEY VALUE: a piece of state the record keeps as of this run (its
+# one line replaced each time), unlike record_set's first-run facts.
+record_put() {
+    local rec="$SOS_HOME/record"
+    { grep -sv "^$1=" "$rec"; printf '%s=%s\n' "$1" "$2"; } > "$rec.new" && mv "$rec.new" "$rec"
+}
+
+# first_install: Sublingual OS hasn't finished an install on this Mac yet (the
+# record's installer_version is written only when a run completes).
+first_install() { ! grep -qs '^installer_version=' "$SOS_HOME/record"; }
 
 # add_path_line DIR: one labelled line in ~/.zprofile putting DIR on the PATH,
 # unless one of zsh's start files already mentions it.
@@ -414,30 +425,35 @@ stage_folders() {
     ok "$(copy stage.folders.done)"
 }
 
-# ── The phone question (asked up front, applied in Part 1's adapter stage) ──
+# ── Remote sessions (asked up front, applied in Part 1's adapter stage) ────
 
 # answer KEY: the operator's answer (or a deck's name) kept for later stages;
 # with several, one per line.
 answer() { awk -F= -v k="$1" '$1 == k { print $2 }' "${SOS_ANSWERS:-/dev/null}" 2>/dev/null; }
 
-# ask_phone: asked right after the plan's Return, with the password, so every
-# question comes before the long wait. The answer waits in SOS_ANSWERS.
-ask_phone() {
+# ask_remote_sessions: asked only on a first install, right after the plan's
+# Return, with the password, so every question comes before the long wait. The
+# answer waits in SOS_ANSWERS: remote_sessions=yes|no, or keep on a rerun,
+# which never asks and leaves the operator's setting exactly as it is.
+ask_remote_sessions() {
     local a
     [ -n "${SOS_ANSWERS:-}" ] || return 0
-    grep -qs '^phone=' "$SOS_ANSWERS" && return 0
-    # Already on (an earlier run, or the operator): nothing to ask.
+    grep -qs '^remote_sessions=' "$SOS_ANSWERS" && return 0
+    if ! first_install; then
+        printf 'remote_sessions=keep\n' >> "$SOS_ANSWERS"; log "remote sessions: not asked on a rerun"; return 0
+    fi
+    # Already on (the operator, before Sublingual OS): nothing to ask.
     if [ "$(jq -r '.remoteControlAtStartup // false' "$HOME/.claude/settings.json" 2>/dev/null)" = true ]; then
-        printf 'phone=yes\n' >> "$SOS_ANSWERS"; log "phone question skipped: remote sessions already on"; return 0
+        printf 'remote_sessions=yes\n' >> "$SOS_ANSWERS"; log "remote sessions: not asked, already on"; return 0
     fi
     printf '\n  %s\n  %s%s%s\n' "$(copy adapter.question)" "$DIM" "$(copy adapter.question.note)" "$RESET"
     while :; do
-        ask "$(copy adapter.answer)" || { a=no; log "no one to ask: phone access left off"; break; }
+        ask "$(copy adapter.answer)" || { a=no; log "remote sessions: no one to ask, left off"; break; }
         a="$(printf '%s' "$ASK_ANSWER" | tr '[:upper:]' '[:lower:]' | tr -d ' ')"
         case "$a" in y|yes) a=yes; break ;; n|no) a=no; break ;; esac
     done
-    printf 'phone=%s\n' "$a" >> "$SOS_ANSWERS"
-    log "phone question: $a"
+    printf 'remote_sessions=%s\n' "$a" >> "$SOS_ANSWERS"
+    log "remote sessions question: $a"
 }
 
 # The Mac-level settings file, ~/.claude/settings.json: the operator's own.
@@ -513,20 +529,33 @@ adapter_folders() {
 }
 
 # The one Mac-level setting the operator is asked about: Remote Control at
-# startup. The guardrails' folders go in first, for everyone.
+# startup, asked only on a first install; a rerun leaves it exactly as it is.
+# The record says where it stands after every run. The guardrails' folders go
+# in first, for everyone.
 stage_adapter() {
-    local file="$HOME/.claude/settings.json" phone merged
+    local file="$HOME/.claude/settings.json" wanted merged
     adapter_folders
-    phone="$(answer phone)"
-    [ -n "$phone" ] || { ask_phone; phone="$(answer phone)"; }
-    if [ "$phone" != yes ]; then ok "$(copy adapter.off)"; return 0; fi
+    wanted="$(answer remote_sessions)"
+    [ -n "$wanted" ] || { ask_remote_sessions; wanted="$(answer remote_sessions)"; }
+    [ -z "$wanted" ] && ! first_install && wanted=keep
+    if [ "$wanted" = keep ]; then
+        if [ "$(jq -r '.remoteControlAtStartup // false' "$file" 2>/dev/null)" = true ]; then
+            log "remote sessions: on, left as they are"; record_put remote_sessions on
+            ok "$(copy adapter.already_on)"
+        else
+            log "remote sessions: off, left as they are"; record_put remote_sessions off
+            ok "$(copy adapter.off)"
+        fi
+        return 0
+    fi
+    if [ "$wanted" != yes ]; then record_put remote_sessions off; ok "$(copy adapter.off)"; return 0; fi
 
     if ! jq -e 'type == "object"' "$file" >/dev/null 2>&1; then
-        log "$file isn't readable JSON: left alone"
+        log "$file isn't readable JSON: left alone"; record_put remote_sessions off
         warn "$(copy adapter.unreadable)"; return 0
     fi
     if [ "$(jq -r '.remoteControlAtStartup // false' "$file")" = true ]; then
-        ok "$(copy adapter.already_on)"; return 0
+        record_put remote_sessions on; ok "$(copy adapter.already_on)"; return 0
     fi
     # A file we created this run is ours: no backup needed.
     [ "$CLAUDE_SETTINGS_CREATED" = yes ] || backup_claude_settings "$file"
@@ -535,7 +564,7 @@ stage_adapter() {
         rm -f "$merged"; abort unknown "$(copy adapter.unreadable)"
     fi
     cat "$merged" > "$file"; rm -f "$merged"      # in place: the file keeps its owner and permissions
-    log "Remote Control on"
+    log "remote sessions on"; record_put remote_sessions on
     if [ "$CLAUDE_SETTINGS_CREATED" = yes ]; then ok "$(copy adapter.on_new)"; else ok "$(copy adapter.on)"; fi
 }
 
@@ -939,7 +968,7 @@ stage_check() {
         && herdr_genuine "$SOS_HERDR_APP" && [ -n "$deck" ] && [ -d "$deck" ] \
         || abort unknown "$(copy desktop.failed)" "$(copy fix.retry)"
     log "the Sublingual OS app: in place, genuine, opens on $deck"
-    record_set installer_version "$SOS_VERSION"
+    record_put installer_version "$SOS_VERSION"
     ok "$(copy stage.check.done)"
 }
 

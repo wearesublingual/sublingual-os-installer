@@ -2,7 +2,7 @@
 # Builds a deck's .claude/settings.json for Claude Code:
 #   settings.base.json   every Sublingual OS setting
 #   brand.txt            the greeting, tips and thinking words
-#   the deck's name      names its sessions on the phone
+#   the deck's name      names its remote sessions
 #
 # Usage: adapters/claude-code/build-settings <deck-name> [output-file]
 # With no output file, prints the settings. Needs jq.
